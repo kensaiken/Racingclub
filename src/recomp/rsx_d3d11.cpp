@@ -561,6 +561,7 @@ bool bind_target() {
     uint32_t ax = 1, ay = 1;
     switch (aa) { case 3: ax = 2; break; case 4: case 5: ax = 2; ay = 2; break; default: break; }
     if (clipX + clipW == 1280 && clipY + clipH == 720) { const uint32_t sc = uint32_t(settings().scale); ax *= sc; ay *= sc; }
+    else { const uint32_t m = target_detail(R[0x220 >> 2], zfmt, R[0x194 >> 2], R[0x210 >> 2], clipX + clipW, clipY + clipH); ax *= m; ay *= m; }   // shadow map, reflections
     const uint32_t w = (clipX + clipW) * ax, h = (clipY + clipH) * ay;
     if (!w || !h) return false;
     const uint32_t ct = R[0x220 >> 2];
@@ -774,28 +775,31 @@ void bind_texture(int i, UnitBind& u) {
     if (cube) {   // cube map whose faces are render targets (the environment the cars reflect)
         const uint32_t faceStride = (w * h * 4 + 127) & ~127u;
         const uint64_t key0 = (uint64_t(loc) << 33) | off;
+        uint32_t cw = w, ch = h;
+        note_cube_faces(key0, faceStride);
+        if (auto fs = surfaces.find(key0); fs != surfaces.end() && fs->second.w > w) { cw = fs->second.w; ch = fs->second.h; }   // faces at a higher detail
         auto f0 = surfaces.find(key0);
         if (f0 != surfaces.end()) {
             struct RenderedCube { ID3D11Texture2D* tex = nullptr; ID3D11ShaderResourceView* srv = nullptr; uint64_t built = ~0ull; uint32_t w = 0, h = 0; DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN; };
             static std::map<uint64_t, RenderedCube> rcubes;
             RenderedCube& rc = rcubes[key0];
-            if (!rc.tex || rc.w != w || rc.h != h || rc.fmt != f0->second.dxgi) {
+            if (!rc.tex || rc.w != cw || rc.h != ch || rc.fmt != f0->second.dxgi) {
                 release(rc.srv); release(rc.tex);
                 D3D11_TEXTURE2D_DESC d{};
-                d.Width = w; d.Height = h; d.MipLevels = 1; d.ArraySize = 6; d.Format = f0->second.dxgi; d.SampleDesc.Count = 1;
+                d.Width = cw; d.Height = ch; d.MipLevels = 1; d.ArraySize = 6; d.Format = f0->second.dxgi; d.SampleDesc.Count = 1;
                 d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE; d.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE;
                 if (FAILED(dev->CreateTexture2D(&d, nullptr, &rc.tex))) return;
                 D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
                 sv.Format = d.Format; sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE; sv.TextureCube.MipLevels = 1;
                 dev->CreateShaderResourceView(rc.tex, &sv, &rc.srv);
-                rc.w = w; rc.h = h; rc.fmt = d.Format; rc.built = ~0ull;
+                rc.w = cw; rc.h = ch; rc.fmt = d.Format; rc.built = ~0ull;
             }
             if (rc.built != frameNo) {   // once per frame: the faces are drawn before the scene that uses them
                 rc.built = frameNo;
                 for (uint32_t k = 0; k < 6; ++k) {
                     auto it = surfaces.find(key0 + uint64_t(k) * faceStride);
                     if (it == surfaces.end() || it->second.dxgi != rc.fmt) continue;
-                    D3D11_BOX box{0, 0, 0, std::min(w, it->second.w), std::min(h, it->second.h), 1};
+                    D3D11_BOX box{0, 0, 0, std::min(cw, it->second.w), std::min(ch, it->second.h), 1};
                     ctx->CopySubresourceRegion(rc.tex, k, 0, 0, 0, it->second.tex, 0, &box);
                 }
             }

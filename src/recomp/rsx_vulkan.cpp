@@ -603,6 +603,7 @@ bool bind_target() {
     uint32_t ax = 1, ay = 1;
     switch (aa) { case 3: ax = 2; break; case 4: case 5: ax = 2; ay = 2; break; default: break; }
     if (clipX + clipW == 1280 && clipY + clipH == 720) { const uint32_t sc = uint32_t(settings().scale); ax *= sc; ay *= sc; }
+    else { const uint32_t m = target_detail(R[0x220 >> 2], zfmt, R[0x194 >> 2], R[0x210 >> 2], clipX + clipW, clipY + clipH); ax *= m; ay *= m; }   // shadow map, reflections
     const uint32_t w = (clipX + clipW) * ax, h = (clipY + clipH) * ay;
     if (!w || !h) return false;
     const uint32_t ct = R[0x220 >> 2];
@@ -764,15 +765,18 @@ void bind_texture(int i, UnitBind& u) {
     if (cube) {   // cube map whose faces are render targets (the environment the cars reflect)
         const uint32_t faceStride = (w * h * 4 + 127) & ~127u;
         const uint64_t key0 = (uint64_t(loc) << 33) | off;
+        uint32_t cw = w, ch = h;
+        note_cube_faces(key0, faceStride);
+        if (auto fs = surfaces.find(key0); fs != surfaces.end() && fs->second.w > w) { cw = fs->second.w; ch = fs->second.h; }   // faces at a higher detail
         auto f0 = surfaces.find(key0);
         if (f0 != surfaces.end()) {
             struct RenderedCube { Image im; VkImageView view = VK_NULL_HANDLE; uint64_t built = ~0ull; };
             static std::map<uint64_t, RenderedCube> rcubes;
             RenderedCube& rc = rcubes[key0];
-            if (!rc.im.img || rc.im.w != w || rc.im.h != h || rc.im.fmt != f0->second.im.fmt) {
+            if (!rc.im.img || rc.im.w != cw || rc.im.h != ch || rc.im.fmt != f0->second.im.fmt) {
                 if (rc.im.img) { RenderedCube old = rc; later([old]() mutable { vkDestroyImageView(dev, old.view, nullptr); vkDestroyImage(dev, old.im.img, nullptr); free_mem(old.im.mem); }); }
                 rc = RenderedCube{};
-                if (!make_image(rc.im, f0->second.im.fmt, w, h, 1, 6, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, true)) return;
+                if (!make_image(rc.im, f0->second.im.fmt, cw, ch, 1, 6, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, true)) return;
                 rc.view = make_view(rc.im.img, rc.im.fmt, VK_IMAGE_VIEW_TYPE_CUBE, VK_IMAGE_ASPECT_COLOR_BIT, 1, 6);
                 end_rendering();
                 image_barrier(rc.im.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
@@ -784,7 +788,7 @@ void bind_texture(int i, UnitBind& u) {
                 for (uint32_t k = 0; k < 6; ++k) {
                     auto it = surfaces.find(key0 + uint64_t(k) * faceStride);
                     if (it == surfaces.end() || it->second.im.fmt != rc.im.fmt) continue;
-                    VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, k, 1}, {0, 0, 0}, {std::min(w, it->second.w), std::min(h, it->second.h), 1}};
+                    VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, k, 1}, {0, 0, 0}, {std::min(cw, it->second.w), std::min(ch, it->second.h), 1}};
                     vkCmdCopyImage(cmd(), it->second.im.img, VK_IMAGE_LAYOUT_GENERAL, rc.im.img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
                 }
                 barrier_all();

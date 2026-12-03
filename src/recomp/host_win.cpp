@@ -665,7 +665,7 @@ bool host_menu_bitmap(const MenuPage& pg, int w, int h, uint32_t* out) {
         if (pg.nTabs > 1) { x += -2.6f * u; pg.pad ? keycap(g, L"R1", 0, fKey, x, ty, capH) : keycap(g, L"E", 0, fKey, x, ty, capH); }
     }
     // rows
-    const float rowH = 8.4f * u, r0 = Y + 26.0f * u;
+    const float rowH = 7.4f * u, r0 = Y + 26.0f * u;   // up to 6 rows above the help box (Y + 70.8)
     for (int i = 0; i < pg.nRows; ++i) {
         const MenuRow& r = pg.rows[i];
         const float top = r0 + i * rowH, cy = top + rowH / 2;

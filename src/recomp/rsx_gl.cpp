@@ -334,6 +334,7 @@ static bool bind_target() {
     uint32_t ax, ay;
     aa_factors(aa, ax, ay);
     if (clipX + clipW == 1280 && clipY + clipH == 720) { const uint32_t sc = uint32_t(settings().scale); ax *= sc; ay *= sc; }   // internal resolution: the full-screen surfaces only
+    else { const uint32_t m = target_detail(R[0x220 >> 2], zfmt, R[0x194 >> 2], R[0x210 >> 2], clipX + clipW, clipY + clipH); ax *= m; ay *= m; }   // shadow map, reflections
     const uint32_t w = (clipX + clipW) * ax, h = (clipY + clipH) * ay;
     if (!w || !h) return false;
     const uint32_t ct = R[0x220 >> 2];
@@ -556,18 +557,21 @@ static void bind_texture_impl(int i, float* tsc) {
     if (cube) {   // cube map whose faces are render targets (the environment the cars and windows reflect)
         const uint32_t faceStride = (w * h * 4 + 127) & ~127u;
         const uint64_t key0 = (uint64_t(loc) << 33) | off;
+        uint32_t cw = w, ch = h;
+        note_cube_faces(key0, faceStride);
+        if (auto fs = surfaces.find(key0); fs != surfaces.end() && fs->second.w > w) { cw = fs->second.w; ch = fs->second.h; }   // faces at a higher detail
         if (surfaces.find(key0) != surfaces.end()) {
             struct RenderedCube { GLuint id = 0; uint64_t built = ~0ull; uint32_t w = 0, h = 0; };
             static std::map<uint64_t, RenderedCube> rcubes;
             static GLuint copyFbo = 0;
             RenderedCube& rc = rcubes[key0];
-            if (!rc.id || rc.w != w || rc.h != h) {
+            if (!rc.id || rc.w != cw || rc.h != ch) {
                 ++g_texGen;
                 if (rc.id) glDeleteTextures(1, &rc.id);
                 glGenTextures(1, &rc.id);
                 glBindTexture(GL_TEXTURE_CUBE_MAP, rc.id);
-                for (int k = 0; k < 6; ++k) glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + k, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-                rc.w = w; rc.h = h; rc.built = ~0ull;
+                for (int k = 0; k < 6; ++k) glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + k, 0, GL_RGBA8, cw, ch, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+                rc.w = cw; rc.h = ch; rc.built = ~0ull;
             }
             glBindTexture(GL_TEXTURE_CUBE_MAP, rc.id);
             if (rc.built != frameNo) {   // once per frame: the faces are drawn before the scene that uses them
@@ -578,7 +582,7 @@ static void bind_texture_impl(int i, float* tsc) {
                     auto it = surfaces.find(key0 + uint64_t(k) * faceStride);
                     if (it == surfaces.end()) continue;
                     glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, it->second.tex, 0);
-                    glCopyTexSubImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + k, 0, 0, 0, 0, 0, GLsizei(std::min(w, it->second.w)), GLsizei(std::min(h, it->second.h)));
+                    glCopyTexSubImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + k, 0, 0, 0, 0, 0, GLsizei(std::min(cw, it->second.w)), GLsizei(std::min(ch, it->second.h)));
                 }
                 glBindFramebuffer(GL_READ_FRAMEBUFFER, cur.fbo);
             }

@@ -33,6 +33,7 @@ const Field kFields[] = {
     {"sonido", &Settings::sound, 0, 1},
     {"antialiasing", &Settings::fxaa, 0, 2},
     {"reescalado_fsr", &Settings::fsr, 0, 1},
+    {"detalle_sombras_reflejos", &Settings::detail, 1, 3},
     {"nitidez", &Settings::sharpen, 0, 3},
     {"modo_directo", &Settings::streaming, 0, 1},
     {"filtrado_anisotropo", &Settings::aniso, 0, 4},

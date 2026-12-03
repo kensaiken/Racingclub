@@ -513,6 +513,19 @@ uint32_t swizzle_index(uint32_t x, uint32_t y, uint32_t lw, uint32_t lh) {   // 
 uint32_t ilog2(uint32_t v) { uint32_t r = 0; while ((1u << r) < v) ++r; return r; }
 
 // uploads (or finds) texture unit i; returns dimension code for the shader key and the coordinate scale
+static std::unordered_set<uint64_t> g_cubeFaces;
+void note_cube_faces(uint64_t key0, uint32_t faceStride) {
+    if (g_cubeFaces.count(key0)) return;
+    for (uint32_t k = 0; k < 6; ++k) g_cubeFaces.insert(key0 + uint64_t(k) * faceStride);
+}
+uint32_t target_detail(uint32_t ct, uint32_t zfmt, uint32_t colorLoc, uint32_t colorOff, uint32_t w, uint32_t h) {
+    static const uint32_t mul[4] = {1, 1, 2, 4};
+    const uint32_t m = mul[std::clamp(settings().detail, 1, 3)];
+    if (m == 1 || w != h || w > 2048) return 1;
+    if ((ct & 0x1f) == 0 && zfmt && w >= 512) return m;   // shadow map
+    if ((ct & 0x1f) == 1 && g_cubeFaces.count((uint64_t(colorLoc & 1) << 33) | colorOff)) return m;
+    return 1;
+}
 uint32_t texDimsOf(int i) {
     const uint32_t base = i < 8 ? 0x1a00 + 0x20 * i : 0x1b00 + 0x20 * (i - 8);
     const uint32_t fmtReg = R[(base + 4) >> 2];
@@ -843,10 +856,10 @@ uint32_t texture_epoch() { return g_texEpoch.load(std::memory_order_relaxed); }
 // tab. The ids are those of menu_change.
 static bool menuOpen = std::getenv("MENUTEST") != nullptr, menuDirty = true;   // MENUTEST=1 (debug): open from the start
 enum MenuId { mScreen = 1, mScale, mHz, mRefresh, mLang, mFps, mVsync, mSound, mAniso, mStream, mFxaa, mSharpen, mCamera, mApi, mApply, mReport, mQuit, mButtons,
-              mOnline, mOnName, mOnIp, mOnMine, mPatreon, mFsr };
-static const int kMenuOrder[] = {mScreen, mScale, mHz, mRefresh, mVsync,   mApi, mFxaa, mFsr, mSharpen, mAniso,   mLang, mSound, mButtons, mCamera, mStream, mFps,
+              mOnline, mOnName, mOnIp, mOnMine, mPatreon, mFsr, mDetail };
+static const int kMenuOrder[] = {mScreen, mScale, mHz, mRefresh, mVsync,   mApi, mFxaa, mFsr, mSharpen, mAniso, mDetail,   mLang, mSound, mButtons, mCamera, mStream, mFps,
                                  mOnline, mOnName, mOnIp, mOnMine,   mApply, mReport, mPatreon, mQuit};
-static const int kMenuTabStart[] = {0, 5, 10, 16, 20, 24};
+static const int kMenuTabStart[] = {0, 5, 11, 17, 21, 25};
 static const char* const kPatreonUrl = "https://www.patreon.com/ilesraider/membership";   // F1 > Sistema and the main menu banner
 static const wchar_t* const kMenuTabs[] = {L"Pantalla", L"Gráficos", L"Juego", L"Online", L"Sistema"};
 static const int kMenuCount = int(sizeof kMenuOrder / sizeof kMenuOrder[0]), kMenuTabCount = 5;
@@ -873,6 +886,7 @@ static void menu_change(int dir) {
         case mStream: s.streaming ^= 1; break;
         case mFxaa: s.fxaa = (s.fxaa + (dir ? dir : 1) + 3) % 3; break;
         case mFsr: s.fsr ^= 1; break;
+        case mDetail: s.detail = dir ? std::clamp(s.detail + dir, 1, 3) : s.detail % 3 + 1; break;
         case mSharpen: s.sharpen = (s.sharpen + (dir ? dir : 1) + 4) % 4; break;
         case mCamera: { const int n = int(g_menuCams.size()) + 1; s.camera = (s.camera + (dir ? dir : 1) + n) % n; host_camera_stop(); break; }   // the game opens it again with the new one
         case mApi: s.renderer = (s.renderer + (dir ? dir : 1) + 3) % 3; break;
@@ -954,6 +968,8 @@ static void menu_overlay(int ww, int wh, Overlay& o) {
                     hp = L"Con qué se dibuja el juego. Las tres se ven igual; si una da problemas con tu tarjeta gráfica, prueba otra."; break;
                 case mFxaa: r = choice(L"Antialiasing", s.fxaa == 0 ? L"No" : s.fxaa == 1 ? L"FXAA" : L"SMAA");
                     hp = L"Suaviza los dientes de sierra de los bordes en la imagen final. SMAA es más nítido y preciso que FXAA (cuesta un poco más a la tarjeta gráfica)."; break;
+                case mDetail: r = choice(L"Sombras y reflejos", s.detail <= 1 ? L"Original" : s.detail == 2 ? L"Alto (x2)" : L"Ultra (x4)");
+                    hp = L"Resolución de las sombras y de los reflejos de los coches. Más alto: bordes de sombra más finos y reflejos más nítidos (Ultra pide una tarjeta gráfica potente)."; break;
                 case mFsr: r = toggle(L"Reescalado AMD FSR 1", s.fsr);
                     hp = L"Cuando la ventana es más grande que la resolución interna, amplía la imagen con AMD FSR 1 en lugar del filtro normal: más nítida, sin dientes. Ideal para equipos que juegan a resolución x1."; break;
                 case mSharpen: r = choice(L"Nitidez", sh[std::clamp(s.sharpen, 0, 3)]);
