@@ -4,6 +4,9 @@
 // Differences with GL that matter: D3D has no texture swizzle (the RSX channel remap is a 4x4 matrix per unit in the
 // pixel shader), no fans or line loops (gather_draw_indices converts them), no partial clears (scissored or masked
 // clears draw a quad), window row 0 is the top (= RSX surface row 0, no flip needed).
+#include "AreaTex.h"
+#include "SearchTex.h"
+#include "post_src.inc"
 #include "recomp/rsx_core.h"
 #include "recomp/settings.h"
 
@@ -1169,6 +1172,17 @@ ID3D11VertexShader* make_vs(const char* src) {
     if (b) { dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &sh); b->Release(); }
     return sh;
 }
+bool mid_tex(int w, int h) {
+    if (!midTex || midW != w || midH != h) {
+        release(midRtv); release(midSrv); release(midTex);
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = UINT(w); td.Height = UINT(h); td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &midTex))) { dev->CreateRenderTargetView(midTex, nullptr, &midRtv); dev->CreateShaderResourceView(midTex, nullptr, &midSrv); }
+        midW = w; midH = h;
+    }
+    return midRtv != nullptr;
+}
 ID3D11PixelShader* make_ps(const char* src) {
     ID3DBlob* b = compile_hlsl(src, "ps_5_0", "fixed pixel"); ID3D11PixelShader* sh = nullptr;
     if (b) { dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &sh); b->Release(); }
@@ -1187,17 +1201,89 @@ void resize_back(int w, int h) {
 }
 
 // a full-screen triangle with pixel shader ps reading srv, into rtv over the viewport (x, y, w, h)
-void post_pass(ID3D11RenderTargetView* rtv, ID3D11PixelShader* ps, ID3D11ShaderResourceView* srv, float x, float y, float w, float h, const float* params) {
+void post_pass(ID3D11RenderTargetView* rtv, ID3D11PixelShader* ps, ID3D11ShaderResourceView* srv, float x, float y, float w, float h, const float* params,
+               ID3D11ShaderResourceView* srv1 = nullptr, ID3D11ShaderResourceView* srv2 = nullptr, size_t paramBytes = 16, bool clear = false) {
+    if (clear) { const float z[4] = {0, 0, 0, 0}; ctx->ClearRenderTargetView(rtv, z); }
     ctx->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp{x, y, w, h, 0, 1};
     ctx->RSSetViewports(1, &vp);
-    if (params) write_cb(cbPost, params, 16);
+    if (params) write_cb(cbPost, params, paramBytes);
     ctx->PSSetShader(ps, nullptr, 0);
-    ctx->PSSetShaderResources(0, 1, &srv);
+    ID3D11ShaderResourceView* v[3] = {srv, srv1, srv2};
+    ctx->PSSetShaderResources(0, 3, v);
     ctx->PSSetSamplers(0, 1, &linearClamp);
     ctx->Draw(3, 0);
-    ID3D11ShaderResourceView* none = nullptr;
-    ctx->PSSetShaderResources(0, 1, &none);
+    ID3D11ShaderResourceView* none[3] = {};
+    ctx->PSSetShaderResources(0, 3, none);
+}
+
+// ------------------------------------------------------------------ SMAA and FSR 1 (final image)
+ID3D11PixelShader* smaaEdgePs = nullptr; ID3D11PixelShader* smaaWeightPs = nullptr; ID3D11PixelShader* smaaBlendPs = nullptr; ID3D11PixelShader* easuPs = nullptr;
+struct PostTex { ID3D11Texture2D* tex = nullptr; ID3D11RenderTargetView* rtv = nullptr; ID3D11ShaderResourceView* srv = nullptr; int w = 0, h = 0; };
+PostTex upT, smaaEdgeT, smaaBlendT;
+ID3D11ShaderResourceView* smaaAreaSrv = nullptr; ID3D11ShaderResourceView* smaaSearchSrv = nullptr;
+bool post_tex(PostTex& t, int w, int h) {
+    if (t.tex && t.w == w && t.h == h) return t.rtv != nullptr;
+    release(t.rtv); release(t.srv); release(t.tex);
+    t.w = w; t.h = h;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = UINT(w); td.Height = UINT(h); td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &t.tex))) return false;
+    dev->CreateRenderTargetView(t.tex, nullptr, &t.rtv); dev->CreateShaderResourceView(t.tex, nullptr, &t.srv);
+    return t.rtv && t.srv;
+}
+bool smaa_textures() {
+    if (smaaAreaSrv && smaaSearchSrv) return true;
+    const struct { ID3D11ShaderResourceView** v; DXGI_FORMAT f; UINT w, h, pitch; const unsigned char* px; } t[2] = {
+        {&smaaAreaSrv, DXGI_FORMAT_R8G8_UNORM, AREATEX_WIDTH, AREATEX_HEIGHT, AREATEX_PITCH, areaTexBytes},
+        {&smaaSearchSrv, DXGI_FORMAT_R8_UNORM, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, SEARCHTEX_PITCH, searchTexBytes}};
+    for (const auto& e : t) {
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = e.w; td.Height = e.h; td.MipLevels = 1; td.ArraySize = 1; td.Format = e.f; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA sd{e.px, e.pitch, 0};
+        ID3D11Texture2D* tex = nullptr;
+        if (FAILED(dev->CreateTexture2D(&td, &sd, &tex))) return false;
+        dev->CreateShaderResourceView(tex, nullptr, e.v); tex->Release();
+        if (!*e.v) return false;
+    }
+    return true;
+}
+// SMAA 1x into midTex (false: not available, use FXAA)
+bool smaa_pass(ID3D11ShaderResourceView* src, int w, int h) {
+    if (!smaaEdgePs || !smaaWeightPs || !smaaBlendPs || !smaa_textures() || !post_tex(smaaEdgeT, w, h) || !post_tex(smaaBlendT, w, h) || !mid_tex(w, h)) return false;
+    const float pp[4] = {1.f / float(w), 1.f / float(h), float(w), float(h)};
+    post_pass(smaaEdgeT.rtv, smaaEdgePs, src, 0, 0, float(w), float(h), pp, nullptr, nullptr, 16, true);
+    post_pass(smaaBlendT.rtv, smaaWeightPs, smaaEdgeT.srv, 0, 0, float(w), float(h), pp, smaaAreaSrv, smaaSearchSrv, 16, true);
+    post_pass(midRtv, smaaBlendPs, src, 0, 0, float(w), float(h), pp, smaaBlendT.srv);
+    return true;
+}
+void easu_constants(uint32_t* con, float iw, float ih, float ow, float oh) {   // FsrEasuCon (third_party/fsr1/ffx_fsr1.h), whole-image input
+    const float v[16] = {iw / ow, ih / oh, 0.5f * iw / ow - 0.5f, 0.5f * ih / oh - 0.5f, 1.f / iw, 1.f / ih, 1.f / iw, -1.f / ih,
+                         -1.f / iw, 2.f / ih, 1.f / iw, 2.f / ih, 0.f, 4.f / ih, 0.f, 0.f};
+    std::memcpy(con, v, sizeof v);
+}
+void make_post_extra() {   // failures only disable those options
+    const std::string smaa = std::string("cbuffer P : register(b0) { float4 u_p; };\n#define SMAA_RT_METRICS u_p\n#define SMAA_CUSTOM_SL 1\n"
+        "SamplerState LinearSampler : register(s0);\n"
+        "#define SMAATexture2D(tex) Texture2D tex\n#define SMAATexturePass2D(tex) tex\n"
+        "#define SMAASampleLevelZero(tex, coord) tex.SampleLevel(LinearSampler, coord, 0)\n#define SMAASampleLevelZeroPoint(tex, coord) tex.SampleLevel(LinearSampler, coord, 0)\n"
+        "#define SMAASampleLevelZeroOffset(tex, coord, offset) tex.SampleLevel(LinearSampler, coord, 0, offset)\n#define SMAASample(tex, coord) tex.Sample(LinearSampler, coord)\n"
+        "#define SMAASamplePoint(tex, coord) tex.Sample(LinearSampler, coord)\n#define SMAASampleOffset(tex, coord, offset) tex.Sample(LinearSampler, coord, offset)\n"
+        "#define SMAA_FLATTEN [flatten]\n#define SMAA_BRANCH [branch]\n#define SMAAGather(tex, coord) tex.Gather(LinearSampler, coord, 0)\n"
+        "#define SMAA_PRESET_HIGH 1\n#define SMAA_INCLUDE_VS 1\n#define SMAA_INCLUDE_PS 1\n") + kSmaaSrc + "\n";
+    smaaEdgePs = make_ps((smaa + "Texture2D colorTex : register(t0);\n"
+        "float4 main(float4 pos : SV_Position, float2 u : TEXCOORD0) : SV_Target { float4 off[3]; SMAAEdgeDetectionVS(u, off); return float4(SMAALumaEdgeDetectionPS(u, off, colorTex), 0, 0); }\n").c_str());
+    smaaWeightPs = make_ps((smaa + "Texture2D edgesTex : register(t0); Texture2D areaTex : register(t1); Texture2D searchTex : register(t2);\n"
+        "float4 main(float4 pos : SV_Position, float2 u : TEXCOORD0) : SV_Target { float2 pix; float4 off[3]; SMAABlendingWeightCalculationVS(u, pix, off);"
+        " return SMAABlendingWeightCalculationPS(u, pix, off, edgesTex, areaTex, searchTex, float4(0, 0, 0, 0)); }\n").c_str());
+    smaaBlendPs = make_ps((smaa + "Texture2D colorTex : register(t0); Texture2D blendTex : register(t1);\n"
+        "float4 main(float4 pos : SV_Position, float2 u : TEXCOORD0) : SV_Target { float4 off; SMAANeighborhoodBlendingVS(u, off); return SMAANeighborhoodBlendingPS(u, off, colorTex, blendTex); }\n").c_str());
+    easuPs = make_ps((std::string("#define A_GPU 1\n#define A_HLSL 1\n") + kFfxASrc +
+        "\nTexture2D src : register(t0); SamplerState smp : register(s0);\ncbuffer P : register(b0) { uint4 c0, c1, c2, c3; };\n#define FSR_EASU_F 1\n"
+        "AF4 FsrEasuRF(AF2 p) { return src.GatherRed(smp, p); }\nAF4 FsrEasuGF(AF2 p) { return src.GatherGreen(smp, p); }\nAF4 FsrEasuBF(AF2 p) { return src.GatherBlue(smp, p); }\n" + kFsr1Src +
+        "\nfloat4 main(float4 pos : SV_Position) : SV_Target { AF3 c; FsrEasuF(c, AU2(pos.xy), c0, c1, c2, c3); return float4(c, 1); }\n").c_str());
 }
 
 void save_display_shot(const Surface& s, uint64_t offset) {
@@ -1246,23 +1332,23 @@ void present_d3d(const Display& d, int ww, int wh, const Overlay* ovl, int nOvl)
         const int dx = (ww - dw) / 2, dy = (wh - dh) / 2;
         const Settings& st = settings();
         ID3D11ShaderResourceView* img = s.srv;
-        if (st.fxaa && fxaaPs) {
-            if (!midTex || midW != int(s.w) || midH != int(s.h)) {
-                release(midRtv); release(midSrv); release(midTex);
-                D3D11_TEXTURE2D_DESC td{};
-                td.Width = s.w; td.Height = s.h; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
-                td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-                if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &midTex))) { dev->CreateRenderTargetView(midTex, nullptr, &midRtv); dev->CreateShaderResourceView(midTex, nullptr, &midSrv); }
-                midW = int(s.w); midH = int(s.h);
-            }
-            if (midRtv) {
+        if (st.fxaa == 2 && smaa_pass(s.srv, int(s.w), int(s.h))) img = midSrv;
+        else if (st.fxaa && fxaaPs) {
+            if (mid_tex(int(s.w), int(s.h))) {
                 const float pp[4] = {1.f / float(s.w), 1.f / float(s.h), 0, 0};
                 post_pass(midRtv, fxaaPs, s.srv, 0, 0, float(s.w), float(s.h), pp);
                 img = midSrv;
             }
         }
         static const float amount[4] = {0.f, 0.3f, 0.6f, 1.f};
-        const float pp[4] = {1.f / float(s.w), 1.f / float(s.h), (st.sharpen && sharpPs) ? amount[std::clamp(st.sharpen, 0, 3)] : 0.f, 0};
+        int iw = int(s.w), ih = int(s.h);
+        if (st.fsr && easuPs && (dw > iw || dh > ih) && post_tex(upT, dw, dh)) {
+            uint32_t con[16];
+            easu_constants(con, float(iw), float(ih), float(dw), float(dh));
+            post_pass(upT.rtv, easuPs, img, 0, 0, float(dw), float(dh), reinterpret_cast<const float*>(con), nullptr, nullptr, 64);
+            img = upT.srv; iw = dw; ih = dh;
+        }
+        const float pp[4] = {1.f / float(iw), 1.f / float(ih), (st.sharpen && sharpPs) ? amount[std::clamp(st.sharpen, 0, 3)] : 0.f, 0};
         post_pass(backRtv, sharpPs ? sharpPs : blitPs, img, float(dx), float(dy), float(dw), float(dh), pp);
         static const int shotEvery = std::getenv("RSXSHOT") ? std::atoi(std::getenv("RSXSHOT")) : 0;
         if (shotEvery > 0 && frameNo % uint64_t(shotEvery) == 0) { RLOG("[shot] frame %llu at %.2f s\n", (unsigned long long)frameNo, SDL_GetTicks() / 1000.0); save_display_shot(s, d.offset); }
@@ -1420,7 +1506,7 @@ bool init_d3d() {
     vsyncOn = settings().vsync != 0;
     if (!make_ring(vring, size_t(64) << 20, D3D11_BIND_VERTEX_BUFFER) || !make_ring(iring, size_t(16) << 20, D3D11_BIND_INDEX_BUFFER)) { RLOG("[d3d] buffers failed\n"); return false; }
     ctx->IASetIndexBuffer(iring.buf, DXGI_FORMAT_R32_UINT, 0);
-    cbVc = make_cb(sizeof vpConst); cbDc = make_cb(sizeof(DrawCb)); cbClear = make_cb(32); cbPost = make_cb(16);
+    cbVc = make_cb(sizeof vpConst); cbDc = make_cb(sizeof(DrawCb)); cbClear = make_cb(32); cbPost = make_cb(64);
     cbFcSize = 4096; cbFc = make_cb(cbFcSize);
     {
         D3D11_SAMPLER_DESC d{};
@@ -1444,6 +1530,7 @@ bool init_d3d() {
     overPs = make_ps(kOverPs);
     fxaaPs = make_ps(kFxaaPs);
     sharpPs = make_ps(kSharpPs);
+    make_post_extra();
     if (!fsVs || !clearPs || !blitPs) { RLOG("[d3d] fixed shaders failed\n"); return false; }
     ID3D11Buffer* vcb[2] = {cbVc, cbDc};
     ctx->VSSetConstantBuffers(0, 2, vcb);
