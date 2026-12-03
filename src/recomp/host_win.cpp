@@ -442,6 +442,54 @@ bool host_banner_bitmap(const wchar_t* line1, const wchar_t* line2, const wchar_
     DeleteObject(bm); DeleteDC(dc);
     return true;
 }
+// Loading card (shader preload at start): dark rounded card, title, counter, note and a progress bar (frac 0..1).
+bool host_loading_bitmap(const wchar_t* title, const wchar_t* count, const wchar_t* note, float frac, int w, int h, uint32_t* out) {
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HBITMAP bm = dc ? CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+    if (!bm) { if (dc) DeleteDC(dc); return false; }
+    HGDIOBJ oldBm = SelectObject(dc, bm);
+    RECT all{0, 0, w, h};
+    HBRUSH card = CreateSolidBrush(RGB(24, 28, 36)), track = CreateSolidBrush(RGB(52, 58, 70)), fill = CreateSolidBrush(RGB(70, 150, 255));
+    FillRect(dc, &all, card);
+    const int pad = h * 16 / 100, by = h * 74 / 100, bh = std::max(4, h * 7 / 100);
+    RECT tr{pad, by, w - pad, by + bh}, fr{pad, by, pad + int(float(w - 2 * pad) * std::clamp(frac, 0.f, 1.f)), by + bh};
+    FillRect(dc, &tr, track); FillRect(dc, &fr, fill);
+    SetBkMode(dc, TRANSPARENT);
+    HFONT f1 = CreateFontW(-h * 21 / 100, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
+    HFONT f2 = CreateFontW(-h * 14 / 100, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
+    RECT t1{pad, h * 10 / 100, w - pad, h * 40 / 100}, t2{pad, h * 42 / 100, w - pad, h * 68 / 100};
+    HGDIOBJ oldF = SelectObject(dc, f1);
+    SetTextColor(dc, RGB(255, 255, 255));
+    DrawTextW(dc, title, -1, &t1, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+    SetTextColor(dc, RGB(150, 200, 255));
+    DrawTextW(dc, count, -1, &t1, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+    SelectObject(dc, f2);
+    SetTextColor(dc, RGB(170, 178, 192));
+    DrawTextW(dc, note, -1, &t2, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SelectObject(dc, oldF);
+    GdiFlush();
+    memcpy(out, bits, size_t(w) * h * 4);
+    const float rad = float(h) * 0.12f;   // rounded corners, premultiplied alpha
+    for (int y = 0; y < h; ++y)
+        for (int xx = 0; xx < w; ++xx) {
+            uint32_t& p = out[size_t(y) * w + xx];
+            const float cx = xx + 0.5f < rad ? rad : xx + 0.5f > w - rad ? w - rad : xx + 0.5f;
+            const float cy = y + 0.5f < rad ? rad : y + 0.5f > h - rad ? h - rad : y + 0.5f;
+            const float d = std::sqrt((xx + 0.5f - cx) * (xx + 0.5f - cx) + (y + 0.5f - cy) * (y + 0.5f - cy));
+            const float a = std::clamp(rad - d + 0.5f, 0.f, 1.f);
+            if (a >= 1.f) { p |= 0xff000000u; continue; }
+            const auto sc = [a](uint32_t c) { return uint32_t(float(c) * a + 0.5f); };
+            p = (sc(255) << 24) | (sc((p >> 16) & 255) << 16) | (sc((p >> 8) & 255) << 8) | sc(p & 255);
+        }
+    SelectObject(dc, oldBm);
+    DeleteObject(f1); DeleteObject(f2); DeleteObject(card); DeleteObject(track); DeleteObject(fill);
+    DeleteObject(bm); DeleteDC(dc);
+    return true;
+}
 // ------------------------------------------------------------------ options panel (F1)
 namespace {
 void gdip_start() {
@@ -727,6 +775,7 @@ void host_restart() {}
 void host_report(const char*) {}
 bool host_toast_bitmap(const wchar_t*, const wchar_t*, const wchar_t*, uint32_t, const uint8_t*, size_t, int, int, uint32_t*) { return false; }
 bool host_banner_bitmap(const wchar_t*, const wchar_t*, const wchar_t*, int, int, uint32_t*) { return false; }
+bool host_loading_bitmap(const wchar_t*, const wchar_t*, const wchar_t*, float, int, int, uint32_t*) { return false; }
 void host_sleep_us(uint64_t us) { std::this_thread::sleep_for(std::chrono::microseconds(us)); }
 void host_thread_priority_high() {}
 void host_thread_core(bool) {}

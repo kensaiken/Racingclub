@@ -358,6 +358,7 @@ std::string vk_fs(const FpInfo& fi, uint32_t texDims, uint32_t control) {
 // ------------------------------------------------------------------ worker threads (shaders, pipelines)
 struct WorkQueue {
     std::mutex mx; std::condition_variable cv; std::deque<std::function<void()>> jobs; bool started = false;
+    std::atomic<int> pending{0};   // pushed and not finished (start-up preload progress)
     void push(std::function<void()> f) {
         {
             std::lock_guard<std::mutex> lk(mx);
@@ -367,7 +368,7 @@ struct WorkQueue {
                 for (int i = 0; i < n; ++i)
                     if (SDL_Thread* t = SDL_CreateThread([](void* q) -> int { static_cast<WorkQueue*>(q)->run(); return 0; }, "vkbuild", this)) SDL_DetachThread(t);
             }
-            jobs.push_back(std::move(f));
+            jobs.push_back(std::move(f)); ++pending;
         }
         cv.notify_one();
     }
@@ -376,7 +377,7 @@ struct WorkQueue {
         for (;;) {
             std::function<void()> f;
             { std::unique_lock<std::mutex> lk(mx); cv.wait(lk, [&] { return !jobs.empty(); }); f = std::move(jobs.front()); jobs.pop_front(); }
-            f();
+            f(); --pending;
         }
     }
 } work;
@@ -420,6 +421,7 @@ Program* get_program(uint32_t vpStart, uint32_t fpEa, uint32_t texDims, uint32_t
     auto it = programs.find(key);
     if (it != programs.end()) return &it->second;
     Program& p = programs[key];
+    note_program(key, vpStart, fpEa, texDims, control);
     ++g_progBuilds;
     TickScope progTime(g_progTicks);
     const VpInfo vi = translate_vp(vpCode, vpStart);
@@ -443,6 +445,7 @@ struct PipeKey {   // everything a pipeline depends on beyond dynamic state
 };
 struct Pipe { VkPipeline pipe = VK_NULL_HANDLE; std::atomic<int> state{0}; bool requested = false; };   // state: 0 building, 1 ready, 2 failed
 std::unordered_map<uint64_t, Pipe> pipes;
+std::unordered_map<uint64_t, PipeKey> pipeKeys;   // (knownMx) full keys of the pipelines built, vkcache/pipelines.keys: rebuilt at start
 
 VkBlendFactor blend_of(uint32_t gl, bool alpha) {
     switch (gl) {
@@ -1128,7 +1131,7 @@ void do_draw() {
         auto job = [pp, pk, pkh, vs = p->vs, fs = p->fs] {
             pp->pipe = create_pipeline(vs, fs, pk, pipeLayout);
             pp->state.store(pp->pipe ? 1 : 2, std::memory_order_release);
-            if (pp->pipe) { std::lock_guard<std::mutex> lk(knownMx); if (knownPipes.insert(pkh).second) ++newPipelines; }
+            if (pp->pipe) { std::lock_guard<std::mutex> lk(knownMx); knownPipes.insert(pkh); if (pipeKeys.emplace(pkh, pk).second) ++newPipelines; }
         };
         if (sync || known) { const uint64_t t0 = SDL_GetPerformanceCounter(); job(); const double ms = double(SDL_GetPerformanceCounter() - t0) * 1000.0 / double(SDL_GetPerformanceFrequency()); if (ms > 2.0) RLOG("[prog] pipeline %.1f ms (vulkan%s)\n", ms, known ? ", known" : ""); }
         else work.push(job);
@@ -1440,6 +1443,27 @@ void flush_and_wait() {
     (void)wasRendering;
 }
 
+// start-up preload: every pipeline of earlier sessions whose program is ready, built on the worker threads
+int preload_pipelines() {
+    std::vector<std::pair<uint64_t, PipeKey>> todo;
+    { std::lock_guard<std::mutex> lk(knownMx); todo.assign(pipeKeys.begin(), pipeKeys.end()); }
+    int n = 0;
+    for (const auto& [pkh, pk] : todo) {
+        auto pr = programs.find(pk.prog);
+        if (pr == programs.end() || pr->second.state.load() != 1) continue;
+        Pipe& pipe = pipes[pkh];
+        if (pipe.requested) continue;
+        pipe.requested = true;
+        Pipe* pp = &pipe;
+        work.push([pp, pk = pk, vs = pr->second.vs, fs = pr->second.fs] {
+            pp->pipe = create_pipeline(vs, fs, pk, pipeLayout);
+            pp->state.store(pp->pipe ? 1 : 2, std::memory_order_release);
+        });
+        ++n;
+    }
+    return n;
+}
+
 void save_pipeline_cache() {
     size_t n = 0;
     if (vkGetPipelineCacheData(dev, pipeCache, &n, nullptr) != VK_SUCCESS || !n) return;
@@ -1448,6 +1472,7 @@ void save_pipeline_cache() {
     if (FILE* f = std::fopen("vkcache/pipelines.bin", "wb")) { std::fwrite(d.data(), 1, n, f); std::fclose(f); }
     std::lock_guard<std::mutex> lk(knownMx);
     if (FILE* f = std::fopen("vkcache/pipelines.txt", "wb")) { for (uint64_t k : knownPipes) std::fprintf(f, "%016llx\n", (unsigned long long)k); std::fclose(f); }
+    if (FILE* f = std::fopen("vkcache/pipelines.keys", "wb")) { for (const auto& e : pipeKeys) std::fwrite(&e.second, sizeof(PipeKey), 1, f); std::fclose(f); }
 }
 
 struct OverlayTex { Image im; VkImageView view = VK_NULL_HANDLE; int w = 0, h = 0; bool uploaded = false; } ovlTex[2];
@@ -1882,6 +1907,7 @@ bool init_vk() {
         if (vkCreatePipelineCache(dev, &ci, nullptr, &pipeCache) != VK_SUCCESS) { ci.initialDataSize = 0; ci.pInitialData = nullptr; vkCreatePipelineCache(dev, &ci, nullptr, &pipeCache); }
         if (!data.empty())
             if (FILE* f = std::fopen("vkcache/pipelines.txt", "rb")) { unsigned long long k; while (std::fscanf(f, "%llx", &k) == 1) knownPipes.insert(uint64_t(k)); std::fclose(f); }
+        if (FILE* f = std::fopen("vkcache/pipelines.keys", "rb")) { PipeKey k; while (std::fread(&k, sizeof k, 1, f) == 1) pipeKeys.emplace(fnv(&k, sizeof k), k); std::fclose(f); }
     }
     {   // samplers
         VkSamplerCreateInfo ci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -1939,6 +1965,9 @@ struct VulkanBackend final : Backend {
     void textures_changed() override {}
     const char* gpu_name() override { return gpuName; }
     const char* api_name() override { return "Vulkan"; }
+    void preload_program(uint32_t vpStart, uint32_t fpEa, uint32_t texDims, uint32_t control) override { uint64_t k; get_program(vpStart, fpEa, texDims, control, k); }
+    int preload_left() override { return work.pending.load(); }
+    int preload_extra() override { return preload_pipelines(); }
 };
 Backend* make_vulkan_backend() { static VulkanBackend b; return &b; }
 

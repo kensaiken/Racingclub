@@ -204,6 +204,7 @@ static Program* get_program(uint32_t vpStart, uint32_t fpEa, uint32_t texDims, u
     if (it != programs.end()) return &it->second;
     Program& p = programs[key];
     p.key = key;
+    note_program(key, vpStart, fpEa, texDims, control);
     ++g_progBuilds;
     TickScope progTime(g_progTicks);
     const uint64_t pt0 = SDL_GetPerformanceCounter();
@@ -1572,6 +1573,9 @@ struct GlBackend final : Backend {
     void textures_changed() override { ++g_texGen; }
     const char* gpu_name() override { return reinterpret_cast<const char*>(glGetString(0x1F01 /* GL_RENDERER */)); }
     const char* api_name() override { return "OpenGL"; }
+    void preload_program(uint32_t vpStart, uint32_t fpEa, uint32_t texDims, uint32_t control) override {
+        if (Program* p = get_program(vpStart, fpEa, texDims, control); p && p->pending) finish_program(*p, true);
+    }
 };
 Backend* make_gl_backend() { static GlBackend b; return &b; }
 

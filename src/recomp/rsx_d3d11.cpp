@@ -330,6 +330,7 @@ Program* get_program(uint32_t vpStart, uint32_t fpEa, uint32_t texDims, uint32_t
     auto it = programs.find(key);
     if (it != programs.end()) return &it->second;
     Program& p = programs[key];
+    note_program(key, vpStart, fpEa, texDims, control);
     ++g_progBuilds;
     TickScope progTime(g_progTicks);
     const uint64_t t0 = SDL_GetPerformanceCounter();
@@ -1467,6 +1468,8 @@ struct D3d11Backend final : Backend {
     void textures_changed() override {}
     const char* gpu_name() override { return gpuName; }
     const char* api_name() override { return "DirectX 11"; }
+    void preload_program(uint32_t vpStart, uint32_t fpEa, uint32_t texDims, uint32_t control) override { get_program(vpStart, fpEa, texDims, control); }
+    int preload_left() override { return compileQueue.pending.load(); }
 };
 Backend* make_d3d11_backend() { static D3d11Backend b; return &b; }
 
