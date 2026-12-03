@@ -12,7 +12,7 @@ Este instalador **no contiene ningún fichero del juego**. Fabrica la versión d
 2. **No hace falta ningún emulador ni el firmware de PS3**: el instalador extrae los paquetes y descifra el juego por sí mismo, y el decodificador de música va integrado.
 3. **Python 3** con el módulo `capstone` 5.0.7: va incluido en `toolchain/python` si usas el paquete completo. Si no está, `instalar.bat` usa el Python del sistema e instala `capstone`.
 4. **El compilador**: carpeta `toolchain/` junto a este fichero (llvm-mingw + CMake + Ninja, con SDL3 y zlib en `toolchain/deps`), o indicada con `--toolchain`.
-5. Un PC con Windows 10/11 de 64 bits, procesador con AVX2 y gráfica con OpenGL 4.5. Unos 3 GB libres.
+5. Un PC con Windows 10/11 de 64 bits, procesador con AVX2 y gráfica con Vulkan 1.3, Direct3D 11 u OpenGL 4.5. Unos 3 GB libres.
 
 ## Cómo se usa
 
