@@ -117,6 +117,13 @@ if(RECOMP_FULL_SRC)
   add_executable(recomp_boot src/tools/recomp_boot.cpp src/recomp/guest.cpp src/recomp/lv2.cpp src/recomp/netplay.cpp src/recomp/spu.cpp src/recomp/rsx_core.cpp src/recomp/rsx_gl.cpp src/recomp/rsx_d3d11.cpp src/recomp/rsx_vulkan.cpp src/recomp/ripprof.cpp src/recomp/host_win.cpp src/recomp/button_glyphs.cpp src/recomp/settings.cpp src/recomp/audio_out.cpp src/recomp/atrac3.cpp src/recomp/host_camera.cpp src/recomp/edge_cull.cpp src/recomp/edge_native.cpp src/recomp/reverb_native.cpp ${SPU_GEN_SRC})
   target_link_libraries(recomp_boot PRIVATE recomp_full gti_formats SDL3::SDL3-static opengl32)
   target_include_directories(recomp_boot PRIVATE third_party/vulkan/include third_party/glslang)
+  # post-processing shader sources (SMAA, AMD FSR 1; MIT) as string literals for the three back ends
+  file(READ ${CMAKE_SOURCE_DIR}/third_party/smaa/SMAA.hlsl GTI_SMAA_SRC)
+  file(READ ${CMAKE_SOURCE_DIR}/third_party/fsr1/ffx_a.h GTI_FFXA_SRC)
+  file(READ ${CMAKE_SOURCE_DIR}/third_party/fsr1/ffx_fsr1.h GTI_FSR1_SRC)
+  file(WRITE ${CMAKE_BINARY_DIR}/gen/post_src.inc.tmp "static const char* const kSmaaSrc = R\"__GTI(${GTI_SMAA_SRC})__GTI\";\nstatic const char* const kFfxASrc = R\"__GTI(${GTI_FFXA_SRC})__GTI\";\nstatic const char* const kFsr1Src = R\"__GTI(${GTI_FSR1_SRC})__GTI\";\n")
+  configure_file(${CMAKE_BINARY_DIR}/gen/post_src.inc.tmp ${CMAKE_BINARY_DIR}/gen/post_src.inc COPYONLY)
+  target_include_directories(recomp_boot PRIVATE ${CMAKE_BINARY_DIR}/gen third_party/smaa)
   target_link_libraries(recomp_boot PRIVATE glslang SPIRV glslang-default-resource-limits)
   # the game's icon (assets/racing_club.ico is the user's own artwork and is not in the repository) and a copy of the
   # executable under the game's name: started with a double click it finds the game files by itself

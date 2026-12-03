@@ -843,10 +843,10 @@ uint32_t texture_epoch() { return g_texEpoch.load(std::memory_order_relaxed); }
 // tab. The ids are those of menu_change.
 static bool menuOpen = std::getenv("MENUTEST") != nullptr, menuDirty = true;   // MENUTEST=1 (debug): open from the start
 enum MenuId { mScreen = 1, mScale, mHz, mRefresh, mLang, mFps, mVsync, mSound, mAniso, mStream, mFxaa, mSharpen, mCamera, mApi, mApply, mReport, mQuit, mButtons,
-              mOnline, mOnName, mOnIp, mOnMine, mPatreon };
-static const int kMenuOrder[] = {mScreen, mScale, mHz, mRefresh, mVsync,   mApi, mFxaa, mSharpen, mAniso,   mLang, mSound, mButtons, mCamera, mStream, mFps,
+              mOnline, mOnName, mOnIp, mOnMine, mPatreon, mFsr };
+static const int kMenuOrder[] = {mScreen, mScale, mHz, mRefresh, mVsync,   mApi, mFxaa, mFsr, mSharpen, mAniso,   mLang, mSound, mButtons, mCamera, mStream, mFps,
                                  mOnline, mOnName, mOnIp, mOnMine,   mApply, mReport, mPatreon, mQuit};
-static const int kMenuTabStart[] = {0, 5, 9, 15, 19, 23};
+static const int kMenuTabStart[] = {0, 5, 10, 16, 20, 24};
 static const char* const kPatreonUrl = "https://www.patreon.com/ilesraider/membership";   // F1 > Sistema and the main menu banner
 static const wchar_t* const kMenuTabs[] = {L"Pantalla", L"Gráficos", L"Juego", L"Online", L"Sistema"};
 static const int kMenuCount = int(sizeof kMenuOrder / sizeof kMenuOrder[0]), kMenuTabCount = 5;
@@ -871,7 +871,8 @@ static void menu_change(int dir) {
         case mSound: s.sound ^= 1; break;
         case mAniso: s.aniso = dir ? std::clamp(s.aniso + dir, 0, 4) : (s.aniso + 1) % 5; B->textures_changed(); break;   // the texture cache keeps sampler state: rebuild it
         case mStream: s.streaming ^= 1; break;
-        case mFxaa: s.fxaa ^= 1; break;
+        case mFxaa: s.fxaa = (s.fxaa + (dir ? dir : 1) + 3) % 3; break;
+        case mFsr: s.fsr ^= 1; break;
         case mSharpen: s.sharpen = (s.sharpen + (dir ? dir : 1) + 4) % 4; break;
         case mCamera: { const int n = int(g_menuCams.size()) + 1; s.camera = (s.camera + (dir ? dir : 1) + n) % n; host_camera_stop(); break; }   // the game opens it again with the new one
         case mApi: s.renderer = (s.renderer + (dir ? dir : 1) + 3) % 3; break;
@@ -951,8 +952,10 @@ static void menu_overlay(int ww, int wh, Overlay& o) {
                     hp = L"Sincroniza cada imagen con el refresco del monitor: sin cortes horizontales (tearing), a cambio de un poco más de retardo."; break;
                 case mApi: r = choice(L"API gráfica", api[std::clamp(s.renderer, 0, 2)], true, s.renderer != b0.renderer, note.c_str());
                     hp = L"Con qué se dibuja el juego. Las tres se ven igual; si una da problemas con tu tarjeta gráfica, prueba otra."; break;
-                case mFxaa: r = toggle(L"Antialiasing (FXAA)", s.fxaa);
-                    hp = L"Suaviza los dientes de sierra de los bordes en la imagen final."; break;
+                case mFxaa: r = choice(L"Antialiasing", s.fxaa == 0 ? L"No" : s.fxaa == 1 ? L"FXAA" : L"SMAA");
+                    hp = L"Suaviza los dientes de sierra de los bordes en la imagen final. SMAA es más nítido y preciso que FXAA (cuesta un poco más a la tarjeta gráfica)."; break;
+                case mFsr: r = toggle(L"Reescalado AMD FSR 1", s.fsr);
+                    hp = L"Cuando la ventana es más grande que la resolución interna, amplía la imagen con AMD FSR 1 en lugar del filtro normal: más nítida, sin dientes. Ideal para equipos que juegan a resolución x1."; break;
                 case mSharpen: r = choice(L"Nitidez", sh[std::clamp(s.sharpen, 0, 3)]);
                     hp = L"Realza los detalles de la imagen final. Va bien junto al antialiasing, que la suaviza un poco."; break;
                 case mAniso: r = choice(L"Filtrado anisótropo", an[std::clamp(s.aniso, 0, 4)]);

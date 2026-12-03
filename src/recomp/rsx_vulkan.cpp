@@ -16,6 +16,9 @@
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/Public/ResourceLimits.h>
 #include <SPIRV/GlslangToSpv.h>
+#include "AreaTex.h"
+#include "SearchTex.h"
+#include "post_src.inc"
 
 #include <algorithm>
 #include <condition_variable>
@@ -1291,6 +1294,7 @@ void do_draw() {
 // ------------------------------------------------------------------ fixed passes (clear quads, present)
 VkPipelineLayout fixedLayout = VK_NULL_HANDLE;   // push constants (16 floats) + one texture
 VkDescriptorSetLayout fixedSetLayout = VK_NULL_HANDLE;
+VkShaderModule smaaEdgeFs = VK_NULL_HANDLE, smaaWeightFs = VK_NULL_HANDLE, smaaBlendFs = VK_NULL_HANDLE, easuFs = VK_NULL_HANDLE;   // SMAA, FSR 1
 VkShaderModule fsVs = VK_NULL_HANDLE, clearFs = VK_NULL_HANDLE, blitFs = VK_NULL_HANDLE, overFs = VK_NULL_HANDLE, fxaaFs = VK_NULL_HANDLE, sharpFs = VK_NULL_HANDLE;
 std::unordered_map<uint64_t, VkPipeline> fixedPipes;
 PFN_vkCmdPushConstants vkCmdPushConstants_ = nullptr;
@@ -1477,13 +1481,13 @@ void save_pipeline_cache() {
 
 struct OverlayTex { Image im; VkImageView view = VK_NULL_HANDLE; int w = 0, h = 0; bool uploaded = false; } ovlTex[2];
 Image midIm; VkImageView midView = VK_NULL_HANDLE;
-VkDescriptorSet fixed_set(VkImageView view, VkImageLayout layout) {
+VkDescriptorSet fixed_set(VkImageView view, VkImageLayout layout, VkImageView view1 = VK_NULL_HANDLE, VkImageView view2 = VK_NULL_HANDLE) {
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, VK_NULL_HANDLE, 1, &fixedSetLayout};
     // (from the frame's pools: their set layout differs, so a small pool of their own)
     static VkDescriptorPool pools[kFrames] = {};
     static uint64_t resetAt[kFrames] = {};
     if (!pools[fi]) {
-        VkDescriptorPoolSize sz{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64};
+        VkDescriptorPoolSize sz{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64 * 3};
         VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 64, 1, &sz};
         vkCreateDescriptorPool(dev, &ci, nullptr, &pools[fi]);
     }
@@ -1491,19 +1495,23 @@ VkDescriptorSet fixed_set(VkImageView view, VkImageLayout layout) {
     ai.descriptorPool = pools[fi];
     VkDescriptorSet s = VK_NULL_HANDLE;
     if (vkAllocateDescriptorSets(dev, &ai, &s) != VK_SUCCESS) return VK_NULL_HANDLE;
-    VkDescriptorImageInfo ii{linearClamp, view, layout};
-    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii, nullptr, nullptr};
+    // (bindings 1 and 2: the post passes that read more than one image; the others get the first again)
+    const VkDescriptorImageInfo ii[3] = {{linearClamp, view, layout}, {linearClamp, view1 ? view1 : view, view1 ? VK_IMAGE_LAYOUT_GENERAL : layout},
+                                         {linearClamp, view2 ? view2 : view, view2 ? VK_IMAGE_LAYOUT_GENERAL : layout}};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s, 0, 0, 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, ii, nullptr, nullptr};
     vkUpdateDescriptorSets(dev, 1, &w, 0, nullptr);
     return s;
 }
 // one full-screen triangle into (view, fmt) over the rectangle, sampling src
-void post_pass(VkImageView target, VkFormat fmt, uint32_t tw, uint32_t th, VkShaderModule fs, VkImageView src, VkImageLayout srcLayout, VkRect2D r, const float* params, bool over = false) {
+void post_pass(VkImageView target, VkFormat fmt, uint32_t tw, uint32_t th, VkShaderModule fs, VkImageView src, VkImageLayout srcLayout, VkRect2D r, const float* params, bool over = false,
+               VkImageView src1 = VK_NULL_HANDLE, VkImageView src2 = VK_NULL_HANDLE, bool clear = false, uint32_t paramBytes = 16) {
     VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    ca.imageView = target; ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL; ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    ca.imageView = target; ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL; ca.loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD; ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    ca.clearValue.color = {{0, 0, 0, 0}};
     VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
     ri.renderArea = {{0, 0}, {tw, th}}; ri.layerCount = 1; ri.colorAttachmentCount = 1; ri.pColorAttachments = &ca;
     VkPipeline pl = fixed_pipeline(fs, 1, &fmt, VK_FORMAT_UNDEFINED, 0xf, over);
-    VkDescriptorSet s = fixed_set(src, srcLayout);
+    VkDescriptorSet s = fixed_set(src, srcLayout, src1, src2);
     if (!pl || !s) return;
     vkCmdBeginRendering(cmd(), &ri);
     VkViewport v{float(r.offset.x), float(r.offset.y), float(r.extent.width), float(r.extent.height), 0, 1};
@@ -1512,7 +1520,7 @@ void post_pass(VkImageView target, VkFormat fmt, uint32_t tw, uint32_t th, VkSha
     fixed_state(r);
     vkCmdBindDescriptorSets(cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, fixedLayout, 0, 1, &s, 0, nullptr);
     float pc[16] = {};
-    if (params) std::memcpy(pc, params, 16);
+    if (params) std::memcpy(pc, params, std::min<uint32_t>(paramBytes, sizeof pc));
     vkCmdPushConstants_(cmd(), fixedLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);
     vkCmdDraw(cmd(), 3, 1, 0, 0);
     vkCmdEndRendering(cmd());
@@ -1566,6 +1574,61 @@ void save_image(VkImage img, VkImageLayout layout, uint32_t w, uint32_t h, bool 
     begin_frame();
 }
 
+// ------------------------------------------------------------------ SMAA and FSR 1 (final image)
+Image upIm, smaaEdgeIm, smaaBlendIm, smaaAreaIm, smaaSearchIm;
+VkImageView upView = VK_NULL_HANDLE, smaaEdgeView = VK_NULL_HANDLE, smaaBlendView = VK_NULL_HANDLE, smaaAreaView = VK_NULL_HANDLE, smaaSearchView = VK_NULL_HANDLE;
+// a render target of the post passes at this size (made again when the size changes; GENERAL layout)
+bool post_image(Image& im, VkImageView& view, VkFormat fmt, uint32_t w, uint32_t h) {
+    if (im.img && im.w == w && im.h == h) return view != VK_NULL_HANDLE;
+    if (im.img) { Image old = im; VkImageView ov = view; later([old, ov]() mutable { vkDestroyImageView(dev, ov, nullptr); vkDestroyImage(dev, old.img, nullptr); free_mem(old.mem); }); }
+    im = Image{}; view = VK_NULL_HANDLE;
+    if (!make_image(im, fmt, w, h, 1, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, false)) return false;
+    view = make_view(im.img, im.fmt, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1);
+    image_barrier(im.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    return view != VK_NULL_HANDLE;
+}
+// SMAA lookup textures (third_party/smaa), uploaded once
+bool smaa_textures() {
+    if (smaaAreaView && smaaSearchView) return true;
+    const struct { Image* im; VkImageView* v; VkFormat f; uint32_t w, h, bpp; const unsigned char* px; } t[2] = {
+        {&smaaAreaIm, &smaaAreaView, VK_FORMAT_R8G8_UNORM, AREATEX_WIDTH, AREATEX_HEIGHT, 2, areaTexBytes},
+        {&smaaSearchIm, &smaaSearchView, VK_FORMAT_R8_UNORM, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, 1, searchTexBytes}};
+    for (const auto& e : t) {
+        if (!make_image(*e.im, e.f, e.w, e.h, 1, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, false)) return false;
+        VkDeviceSize off = 0;
+        uint8_t* p = ring_get(VkDeviceSize(e.w) * e.h * e.bpp, 16, off);
+        if (!p) return false;
+        std::memcpy(p, e.px, size_t(e.w) * e.h * e.bpp);
+        VkBufferImageCopy rg{}; rg.bufferOffset = off; rg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}; rg.imageExtent = {e.w, e.h, 1};
+        upload_regions(e.im->img, {rg}, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        *e.v = make_view(e.im->img, e.f, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1);
+    }
+    return true;
+}
+// SMAA 1x: edges, blending weights, neighbourhood blending into midIm (false: not available, use FXAA)
+bool smaa_pass(VkImageView src, uint32_t w, uint32_t h) {
+    if (!smaaEdgeFs || !smaaWeightFs || !smaaBlendFs || !smaa_textures()) return false;
+    if (!post_image(smaaEdgeIm, smaaEdgeView, VK_FORMAT_R8G8B8A8_UNORM, w, h) || !post_image(smaaBlendIm, smaaBlendView, VK_FORMAT_R8G8B8A8_UNORM, w, h) ||
+        !post_image(midIm, midView, VK_FORMAT_R8G8B8A8_UNORM, w, h)) return false;
+    const float pp[4] = {1.f / float(w), 1.f / float(h), float(w), float(h)};
+    const VkRect2D all{{0, 0}, {w, h}};
+    post_pass(smaaEdgeView, VK_FORMAT_R8G8B8A8_UNORM, w, h, smaaEdgeFs, src, VK_IMAGE_LAYOUT_GENERAL, all, pp, false, VK_NULL_HANDLE, VK_NULL_HANDLE, true);
+    barrier_all();
+    post_pass(smaaBlendView, VK_FORMAT_R8G8B8A8_UNORM, w, h, smaaWeightFs, smaaEdgeView, VK_IMAGE_LAYOUT_GENERAL, all, pp, false, smaaAreaView, smaaSearchView, true);
+    barrier_all();
+    post_pass(midView, VK_FORMAT_R8G8B8A8_UNORM, w, h, smaaBlendFs, src, VK_IMAGE_LAYOUT_GENERAL, all, pp, false, smaaBlendView);
+    barrier_all();
+    return true;
+}
+// FsrEasuCon (third_party/fsr1/ffx_fsr1.h) for a whole-image input of iw x ih shown at ow x oh
+void easu_constants(uint32_t* con, float iw, float ih, float ow, float oh) {
+    const float v[16] = {iw / ow, ih / oh, 0.5f * iw / ow - 0.5f, 0.5f * ih / oh - 0.5f,
+                         1.f / iw, 1.f / ih, 1.f / iw, -1.f / ih,
+                         -1.f / iw, 2.f / ih, 1.f / iw, 2.f / ih,
+                         0.f, 4.f / ih, 0.f, 0.f};
+    std::memcpy(con, v, sizeof v);
+}
+
 void present_vk(const Display& d, int ww, int wh, const Overlay* ovl, int nOvl) {
     if (!recording) begin_frame();
     watch_surface();
@@ -1616,7 +1679,8 @@ void present_vk(const Display& d, int ww, int wh, const Overlay* ovl, int nOvl) 
         const int dx = (int(swapW) - dw) / 2, dy = (int(swapH) - dh) / 2;
         const Settings& st = settings();
         VkImageView img = s.smp;
-        if (st.fxaa) {
+        if (st.fxaa == 2 && smaa_pass(s.smp, s.w, s.h)) img = midView;
+        else if (st.fxaa) {
             if (!midIm.img || midIm.w != s.w || midIm.h != s.h) {
                 if (midIm.img) { Image old = midIm; VkImageView ov = midView; later([old, ov]() mutable { vkDestroyImageView(dev, ov, nullptr); vkDestroyImage(dev, old.img, nullptr); free_mem(old.mem); }); }
                 midIm = Image{};
@@ -1633,7 +1697,15 @@ void present_vk(const Display& d, int ww, int wh, const Overlay* ovl, int nOvl) 
             }
         }
         static const float amount[4] = {0.f, 0.3f, 0.6f, 1.f};
-        const float pp[4] = {1.f / float(s.w), 1.f / float(s.h), amount[std::clamp(st.sharpen, 0, 3)], 0};
+        uint32_t iw = s.w, ih = s.h;
+        if (st.fsr && easuFs && (uint32_t(dw) > s.w || uint32_t(dh) > s.h) && post_image(upIm, upView, VK_FORMAT_R8G8B8A8_UNORM, uint32_t(dw), uint32_t(dh))) {
+            uint32_t con[16];
+            easu_constants(con, float(s.w), float(s.h), float(dw), float(dh));
+            post_pass(upView, VK_FORMAT_R8G8B8A8_UNORM, uint32_t(dw), uint32_t(dh), easuFs, img, VK_IMAGE_LAYOUT_GENERAL, {{0, 0}, {uint32_t(dw), uint32_t(dh)}}, reinterpret_cast<const float*>(con), false, VK_NULL_HANDLE, VK_NULL_HANDLE, false, 64);
+            barrier_all();
+            img = upView; iw = uint32_t(dw); ih = uint32_t(dh);
+        }
+        const float pp[4] = {1.f / float(iw), 1.f / float(ih), amount[std::clamp(st.sharpen, 0, 3)], 0};
         post_pass(swapViews[imgIndex], swapFmt, swapW, swapH, sharpFs, img, VK_IMAGE_LAYOUT_GENERAL, {{dx, dy}, {uint32_t(dw), uint32_t(dh)}}, pp);
     } else {
         static int warned = 0;
@@ -1887,8 +1959,9 @@ bool init_vk() {
         vkCreateDescriptorSetLayout(dev, &ci, nullptr, &setLayout);
         VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &setLayout, 0, nullptr};
         vkCreatePipelineLayout(dev, &pl, nullptr, &pipeLayout);
-        VkDescriptorSetLayoutBinding fb{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-        VkDescriptorSetLayoutCreateInfo fci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 1, &fb};
+        VkDescriptorSetLayoutBinding fb[3];
+        for (uint32_t k = 0; k < 3; ++k) fb[k] = {k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        VkDescriptorSetLayoutCreateInfo fci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 3, fb};
         vkCreateDescriptorSetLayout(dev, &fci, nullptr, &fixedSetLayout);
         VkPushConstantRange pr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64};
         VkPipelineLayoutCreateInfo fpl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &fixedSetLayout, 1, &pr};
@@ -1923,6 +1996,24 @@ bool init_vk() {
     overFs = shader_module(kOverFsSrc, EShLangFragment, "overlay");
     fxaaFs = shader_module(kFxaaFsSrc, EShLangFragment, "fxaa");
     sharpFs = shader_module(kSharpFsSrc, EShLangFragment, "sharpen");
+    {   // SMAA (high preset, luma edges) and FSR 1 EASU: failures only disable those options
+        const std::string smaa = std::string("#version 450\nlayout(push_constant) uniform P { vec4 u_p; };\n#define SMAA_RT_METRICS u_p\n#define SMAA_GLSL_4 1\n"
+                                             "#define SMAA_PRESET_HIGH 1\n#define SMAA_INCLUDE_VS 1\n#define SMAA_INCLUDE_PS 1\n") + kSmaaSrc +
+                                 "\nlayout(location = 0) in vec2 u; layout(location = 0) out vec4 o;\n";
+        smaaEdgeFs = shader_module(smaa + "layout(set = 0, binding = 0) uniform sampler2D colorTex;\n"
+            "void main() { vec4 off[3]; SMAAEdgeDetectionVS(u, off); o = vec4(SMAALumaEdgeDetectionPS(u, off, colorTex), 0.0, 0.0); }\n", EShLangFragment, "smaa edges");
+        smaaWeightFs = shader_module(smaa + "layout(set = 0, binding = 0) uniform sampler2D edgesTex; layout(set = 0, binding = 1) uniform sampler2D areaTex;\n"
+            "layout(set = 0, binding = 2) uniform sampler2D searchTex;\n"
+            "void main() { vec2 pix; vec4 off[3]; SMAABlendingWeightCalculationVS(u, pix, off); o = SMAABlendingWeightCalculationPS(u, pix, off, edgesTex, areaTex, searchTex, vec4(0.0)); }\n",
+            EShLangFragment, "smaa weights");
+        smaaBlendFs = shader_module(smaa + "layout(set = 0, binding = 0) uniform sampler2D colorTex; layout(set = 0, binding = 1) uniform sampler2D blendTex;\n"
+            "void main() { vec4 off; SMAANeighborhoodBlendingVS(u, off); o = SMAANeighborhoodBlendingPS(u, off, colorTex, blendTex); }\n", EShLangFragment, "smaa blend");
+        easuFs = shader_module(std::string("#version 450\n#define A_GPU 1\n#define A_GLSL 1\n") + kFfxASrc +
+            "\nlayout(set = 0, binding = 0) uniform sampler2D src;\nlayout(push_constant) uniform P { uvec4 c0, c1, c2, c3; };\n#define FSR_EASU_F 1\n"
+            "AF4 FsrEasuRF(AF2 p) { return textureGather(src, p, 0); }\nAF4 FsrEasuGF(AF2 p) { return textureGather(src, p, 1); }\n"
+            "AF4 FsrEasuBF(AF2 p) { return textureGather(src, p, 2); }\n" + kFsr1Src +
+            "\nlayout(location = 0) out vec4 o;\nvoid main() { AF3 c; FsrEasuF(c, AU2(gl_FragCoord.xy), c0, c1, c2, c3); o = vec4(c, 1.0); }\n", EShLangFragment, "fsr easu");
+    }
     if (!fsVs || !clearFs || !blitFs || !overFs || !fxaaFs || !sharpFs) { RLOG("[vk] fixed shaders failed\n"); return false; }
     vsyncOn = settings().vsync != 0;
     int ww = 1280, wh = 720;
