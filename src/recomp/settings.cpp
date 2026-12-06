@@ -35,12 +35,15 @@ const Field kFields[] = {
     {"reescalado_fsr", &Settings::fsr, 0, 1},
     {"detalle_sombras_reflejos", &Settings::detail, 1, 3},
     {"nitidez", &Settings::sharpen, 0, 3},
+    {"dlss", &Settings::dlss, 0, 5},
+    {"rt_oclusion", &Settings::rt, 0, 2}, {"rt_reflejos", &Settings::rtRefl, 0, 2}, {"realce_color", &Settings::grade, 0, 2},
     {"modo_directo", &Settings::streaming, 0, 1},
     {"filtrado_anisotropo", &Settings::aniso, 0, 4},
     {"camara", &Settings::camera, 0, 16},
     {"renderizador", &Settings::renderer, 0, 2},
     {"iconos_botones", &Settings::buttons, 0, 3},
     {"online", &Settings::online, 0, 1},
+    {"texturas_hd", &Settings::texHd, 0, 1}, {"volcar_texturas", &Settings::texDump, 0, 1},
 };
 }
 
@@ -71,6 +74,8 @@ Settings& settings() {
         if (s.gameHz != 72 && s.gameHz != 120 && s.gameHz != 144) s.gameHz = 60;
         if (const char* e = std::getenv("GAMEHZ")) if (std::atoi(e) > 0) s.gameHz = std::atoi(e);
         if (const char* e = std::getenv("ESCALA")) s.scale = std::clamp(std::atoi(e), 1, 3);
+        if (const char* e = std::getenv("TEXDUMP")) s.texDump = std::atoi(e) ? 1 : 0;
+        if (const char* e = std::getenv("TEXHD")) s.texHd = std::atoi(e) ? 1 : 0;
     }
     return s;
 }

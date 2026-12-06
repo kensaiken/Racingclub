@@ -219,6 +219,8 @@ def main():
         shutil.copytree(usrdir, os.path.join(out, 'juego', 'USRDIR'), dirs_exist_ok=True, ignore=shutil.ignore_patterns('EBOOT.BIN'))
         if os.path.isdir(os.path.join(game, 'TROPDIR')):   # the trophy list (names, descriptions, icons)
             shutil.copytree(os.path.join(game, 'TROPDIR'), os.path.join(out, 'juego', 'TROPDIR'), dirs_exist_ok=True)
+    os.makedirs(os.path.join(out, 'texturas'), exist_ok=True)   # texture packs (src/recomp/texpack.cpp)
+    shutil.copyfile(os.path.join(ROOT, 'tools', 'data', 'texturas_LEEME.txt'), os.path.join(out, 'texturas', 'LEEME.txt'))
     if not a.keep: clean_intermediate()
     if a.idioma:   # the game's language, in the settings file the game reads next to its executable
         ini = os.path.join(out, 'gtiport.ini')

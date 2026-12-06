@@ -31,3 +31,6 @@ sim_log.txt
 __pycache__/
 *.pyc
 assets/
+
+# NVIDIA DLSS binaries (shipped in the installer zips, not in git)
+third_party/dlss/lib/

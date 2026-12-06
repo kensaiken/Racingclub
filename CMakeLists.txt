@@ -114,7 +114,7 @@ if(RECOMP_FULL_SRC AND EXISTS ${CMAKE_SOURCE_DIR}/third_party/glslang/CMakeLists
 endif()
 if(RECOMP_FULL_SRC)
   # whole game booted natively from its entry point (system layer: src/recomp/lv2.cpp)
-  add_executable(recomp_boot src/tools/recomp_boot.cpp src/recomp/guest.cpp src/recomp/lv2.cpp src/recomp/netplay.cpp src/recomp/spu.cpp src/recomp/rsx_core.cpp src/recomp/rsx_gl.cpp src/recomp/rsx_d3d11.cpp src/recomp/rsx_vulkan.cpp src/recomp/ripprof.cpp src/recomp/host_win.cpp src/recomp/button_glyphs.cpp src/recomp/settings.cpp src/recomp/audio_out.cpp src/recomp/atrac3.cpp src/recomp/host_camera.cpp src/recomp/edge_cull.cpp src/recomp/edge_native.cpp src/recomp/reverb_native.cpp ${SPU_GEN_SRC})
+  add_executable(recomp_boot src/tools/recomp_boot.cpp src/recomp/guest.cpp src/recomp/lv2.cpp src/recomp/netplay.cpp src/recomp/spu.cpp src/recomp/rsx_core.cpp src/recomp/rsx_gl.cpp src/recomp/rsx_d3d11.cpp src/recomp/rsx_vulkan.cpp src/recomp/ripprof.cpp src/recomp/host_win.cpp src/recomp/button_glyphs.cpp src/recomp/settings.cpp src/recomp/texpack.cpp src/recomp/audio_out.cpp src/recomp/atrac3.cpp src/recomp/host_camera.cpp src/recomp/edge_cull.cpp src/recomp/edge_native.cpp src/recomp/reverb_native.cpp ${SPU_GEN_SRC})
   target_link_libraries(recomp_boot PRIVATE recomp_full gti_formats SDL3::SDL3-static opengl32)
   target_include_directories(recomp_boot PRIVATE third_party/vulkan/include third_party/glslang)
   # post-processing shader sources (SMAA, AMD FSR 1; MIT) as string literals for the three back ends
@@ -134,6 +134,12 @@ if(RECOMP_FULL_SRC)
   endif()
   if(WIN32)
     add_custom_command(TARGET recomp_boot POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:recomp_boot> "$<TARGET_FILE_DIR:recomp_boot>/Racing Club+.exe" VERBATIM)
+# NVIDIA DLSS (Vulkan): the prebuilt shim (build_dlss_shim.bat, MSVC) and NVIDIA's redistributable next to the exe
+foreach(dll dlss_shim.dll nvngx_dlss.dll)
+    if(EXISTS "${CMAKE_SOURCE_DIR}/third_party/dlss/lib/${dll}")
+        add_custom_command(TARGET recomp_boot POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/third_party/dlss/lib/${dll}" "$<TARGET_FILE_DIR:recomp_boot>/${dll}" VERBATIM)
+    endif()
+endforeach()
   endif()
   # line tables (no effect on speed) so the RIPPROF samples of the system layer resolve to source lines
   set_source_files_properties(src/recomp/lv2.cpp src/recomp/rsx_core.cpp src/recomp/rsx_gl.cpp src/recomp/rsx_d3d11.cpp src/recomp/rsx_vulkan.cpp PROPERTIES COMPILE_OPTIONS "-gline-tables-only")

@@ -17,7 +17,9 @@ TOP = 'Racing Club+ Installer/'
 SKIP = re.compile(r'^(docs/|NOTAS_NOCHE\.md$|build\.bat$|assets/banner)')
 EXTRA = {'assets/racing_club.ico': 'assets/racing_club.ico', 'assets/racing_club_logo.png': 'assets/racing_club_logo.png',
          'assets/racing_club_icon.png': 'assets/racing_club_icon.png', 'assets/racing_club_cars.png': 'assets/racing_club_cars.png',
-         'Instalar Racing Club+.exe': 'build-test/Instalar Racing Club+.exe'}
+         'Instalar Racing Club+.exe': 'build-test/Instalar Racing Club+.exe',
+         # NVIDIA DLSS (redistributable, see third_party/dlss/LICENSE.txt): the build copies them next to the game
+         'third_party/dlss/lib/dlss_shim.dll': 'third_party/dlss/lib/dlss_shim.dll', 'third_party/dlss/lib/nvngx_dlss.dll': 'third_party/dlss/lib/nvngx_dlss.dll'}
 
 
 def main():

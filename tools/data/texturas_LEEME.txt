@@ -1,0 +1,23 @@
+PAQUETES DE TEXTURAS HD - Racing Club+
+=====================================
+
+Esta carpeta sirve para poner texturas en alta resolución que sustituyen a las del juego.
+
+INSTALAR UN PAQUETE
+  Copia la carpeta del paquete aquí dentro (por ejemplo texturas\MiPaqueteHD\...).
+  Puedes tener varios paquetes: si dos cambian la misma textura, se usa la primera que se encuentre.
+  En el menú F1 > Gráficos, "Texturas HD" activa o desactiva los paquetes sin reiniciar.
+
+CREAR UN PAQUETE
+  1. En F1 > Sistema activa "Volcar texturas (crear paquetes)" y juega: cada textura que
+     usa el juego se guarda como PNG en la carpeta texturas_volcadas (junto al juego).
+  2. Edita o amplía las que quieras (x2, x4...) con cualquier programa de imagen.
+     Mantén la misma proporción (ancho/alto) y la transparencia (canal alfa).
+  3. NO cambies los últimos 16 caracteres del nombre del fichero: identifican la textura.
+     Ejemplo: 88_512x512_2744c2d1a6ea516d.png
+              (formato _ tamaño original _ identificador)
+  4. Copia los PNG editados a una carpeta dentro de "texturas" y desactiva el volcado.
+
+NOTA
+  Los paquetes solo deben contener texturas hechas o editadas por ti.
+  Las texturas volcadas son del juego original: no las compartas tal cual.

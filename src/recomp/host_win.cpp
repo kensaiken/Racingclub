@@ -10,6 +10,7 @@
 #include <cwchar>
 #include <cmath>
 #include <thread>
+#include <mutex>
 #include <chrono>
 #include <utility>
 #include <vector>
@@ -665,7 +666,7 @@ bool host_menu_bitmap(const MenuPage& pg, int w, int h, uint32_t* out) {
         if (pg.nTabs > 1) { x += -2.6f * u; pg.pad ? keycap(g, L"R1", 0, fKey, x, ty, capH) : keycap(g, L"E", 0, fKey, x, ty, capH); }
     }
     // rows
-    const float rowH = 7.4f * u, r0 = Y + 26.0f * u;   // up to 6 rows above the help box (Y + 70.8)
+    const float rowH = 7.4f * u * (pg.nRows > 6 ? 6.0f / float(pg.nRows) : 1.0f), r0 = Y + 26.0f * u;   // the rows share the space of 6 above the help box (Y + 70.8)
     for (int i = 0; i < pg.nRows; ++i) {
         const MenuRow& r = pg.rows[i];
         const float top = r0 + i * rowH, cy = top + rowH / 2;
@@ -762,9 +763,52 @@ bool host_menu_bitmap(const MenuPage& pg, int w, int h, uint32_t* out) {
     g.Flush(Gdiplus::FlushIntentionSync);
     return true;
 }
+// PNG files for the texture packs (src/recomp/texpack.cpp): pixels are RGBA, 8 bits per channel, not premultiplied
+static void gdip_start_once() {
+    static ULONG_PTR token = 0;
+    static std::once_flag once;
+    std::call_once(once, [] { Gdiplus::GdiplusStartupInput in; Gdiplus::GdiplusStartup(&token, &in, nullptr); });
+}
+bool host_png_load(const wchar_t* path, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba) {
+    gdip_start_once();
+    Gdiplus::Bitmap bmp(path, FALSE);
+    if (bmp.GetLastStatus() != Gdiplus::Ok || bmp.GetWidth() == 0 || bmp.GetHeight() == 0) return false;
+    w = bmp.GetWidth(); h = bmp.GetHeight();
+    Gdiplus::Rect r(0, 0, INT(w), INT(h));
+    Gdiplus::BitmapData bd{};
+    if (bmp.LockBits(&r, Gdiplus::ImageLockModeRead, PixelFormat32bppARGB, &bd) != Gdiplus::Ok) return false;
+    rgba.resize(size_t(w) * h * 4);
+    for (uint32_t y = 0; y < h; ++y) {
+        const uint8_t* s = static_cast<const uint8_t*>(bd.Scan0) + ptrdiff_t(y) * bd.Stride;   // B G R A
+        uint8_t* d = rgba.data() + size_t(y) * w * 4;
+        for (uint32_t x = 0; x < w; ++x, s += 4, d += 4) { d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; d[3] = s[3]; }
+    }
+    bmp.UnlockBits(&bd);
+    return true;
+}
+bool host_png_save(const wchar_t* path, uint32_t w, uint32_t h, const uint8_t* rgba) {
+    gdip_start_once();
+    static CLSID png{};
+    static bool found = [] {
+        UINT n = 0, bytes = 0;
+        Gdiplus::GetImageEncodersSize(&n, &bytes);
+        std::vector<uint8_t> buf(bytes);
+        auto* enc = reinterpret_cast<Gdiplus::ImageCodecInfo*>(buf.data());
+        if (!bytes || Gdiplus::GetImageEncoders(n, bytes, enc) != Gdiplus::Ok) return false;
+        for (UINT k = 0; k < n; ++k) if (!wcscmp(enc[k].MimeType, L"image/png")) { png = enc[k].Clsid; return true; }
+        return false;
+    }();
+    if (!found) return false;
+    std::vector<uint8_t> bgra(size_t(w) * h * 4);
+    for (size_t k = 0; k < bgra.size(); k += 4) { bgra[k] = rgba[k + 2]; bgra[k + 1] = rgba[k + 1]; bgra[k + 2] = rgba[k]; bgra[k + 3] = rgba[k + 3]; }
+    Gdiplus::Bitmap bmp(INT(w), INT(h), INT(w * 4), PixelFormat32bppARGB, bgra.data());
+    return bmp.Save(path, &png, nullptr) == Gdiplus::Ok;
+}
 } // namespace gti::recomp
 #else
 namespace gti::recomp {
+bool host_png_load(const wchar_t*, uint32_t&, uint32_t&, std::vector<uint8_t>&) { return false; }
+bool host_png_save(const wchar_t*, uint32_t, uint32_t, const uint8_t*) { return false; }
 int host_display_hz() { return 0; }
 bool host_set_refresh(int) { return false; }
 void host_restore_refresh() {}

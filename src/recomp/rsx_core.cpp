@@ -856,10 +856,10 @@ uint32_t texture_epoch() { return g_texEpoch.load(std::memory_order_relaxed); }
 // tab. The ids are those of menu_change.
 static bool menuOpen = std::getenv("MENUTEST") != nullptr, menuDirty = true;   // MENUTEST=1 (debug): open from the start
 enum MenuId { mScreen = 1, mScale, mHz, mRefresh, mLang, mFps, mVsync, mSound, mAniso, mStream, mFxaa, mSharpen, mCamera, mApi, mApply, mReport, mQuit, mButtons,
-              mOnline, mOnName, mOnIp, mOnMine, mPatreon, mFsr, mDetail };
-static const int kMenuOrder[] = {mScreen, mScale, mHz, mRefresh, mVsync,   mApi, mFxaa, mFsr, mSharpen, mAniso, mDetail,   mLang, mSound, mButtons, mCamera, mStream, mFps,
-                                 mOnline, mOnName, mOnIp, mOnMine,   mApply, mReport, mPatreon, mQuit};
-static const int kMenuTabStart[] = {0, 5, 11, 17, 21, 25};
+              mOnline, mOnName, mOnIp, mOnMine, mPatreon, mFsr, mDetail, mDlss, mRt, mRtRefl, mGrade, mTexHd, mTexDump };
+static const int kMenuOrder[] = {mScreen, mScale, mDlss, mHz, mRefresh, mVsync,   mGrade, mFxaa, mFsr, mSharpen, mAniso, mDetail, mTexHd,   mLang, mSound, mButtons, mCamera, mStream, mFps,
+                                 mOnline, mOnName, mOnIp, mOnMine,   mApi, mTexDump, mApply, mReport, mPatreon, mQuit};
+static const int kMenuTabStart[] = {0, 6, 13, 19, 23, 29};
 static const char* const kPatreonUrl = "https://www.patreon.com/ilesraider/membership";   // F1 > Sistema and the main menu banner
 static const wchar_t* const kMenuTabs[] = {L"Pantalla", L"Gráficos", L"Juego", L"Online", L"Sistema"};
 static const int kMenuCount = int(sizeof kMenuOrder / sizeof kMenuOrder[0]), kMenuTabCount = 5;
@@ -878,6 +878,8 @@ static void menu_change(int dir) {
         case mScale: s.scale = dir ? std::clamp(s.scale + dir, 1, 3) : s.scale % 3 + 1; break;
         case mHz: { static const int r[4] = {60, 72, 120, 144}; int i = 0; while (i < 3 && r[i] != s.gameHz) ++i; s.gameHz = r[(i + (dir ? dir : 1) + 4) % 4]; break; }
         case mRefresh: s.refresh ^= 1; break;
+        case mTexHd: s.texHd ^= 1; textures_rewritten(); break;   // every texture is read again: with or without its replacement
+        case mTexDump: s.texDump ^= 1; if (s.texDump) textures_rewritten(); break;
         case mLang: s.language = 1 + (s.language - 1 + (dir ? dir : 1) + 5) % 5; break;
         case mFps: s.showFps ^= 1; if (!s.showFps) SDL_SetWindowTitle(win, "Racing Club+"); break;
         case mVsync: s.vsync ^= 1; B->set_vsync(s.vsync); break;
@@ -886,6 +888,10 @@ static void menu_change(int dir) {
         case mStream: s.streaming ^= 1; break;
         case mFxaa: s.fxaa = (s.fxaa + (dir ? dir : 1) + 3) % 3; break;
         case mFsr: s.fsr ^= 1; break;
+        case mDlss: s.dlss = (s.dlss + (dir ? dir : 1) + 6) % 6; break;
+        case mRt: s.rt = (s.rt + (dir ? dir : 1) + 3) % 3; break;
+        case mGrade: s.grade = (s.grade + (dir ? dir : 1) + 3) % 3; break;
+        case mRtRefl: s.rtRefl = (s.rtRefl + (dir ? dir : 1) + 3) % 3; break;
         case mDetail: s.detail = dir ? std::clamp(s.detail + dir, 1, 3) : s.detail % 3 + 1; break;
         case mSharpen: s.sharpen = (s.sharpen + (dir ? dir : 1) + 4) % 4; break;
         case mCamera: { const int n = int(g_menuCams.size()) + 1; s.camera = (s.camera + (dir ? dir : 1) + n) % n; host_camera_stop(); break; }   // the game opens it again with the new one
@@ -970,6 +976,17 @@ static void menu_overlay(int ww, int wh, Overlay& o) {
                     hp = L"Suaviza los dientes de sierra de los bordes en la imagen final. SMAA es más nítido y preciso que FXAA (cuesta un poco más a la tarjeta gráfica)."; break;
                 case mDetail: r = choice(L"Sombras y reflejos", s.detail <= 1 ? L"Original" : s.detail == 2 ? L"Alto (x2)" : L"Ultra (x4)");
                     hp = L"Resolución de las sombras y de los reflejos de los coches. Más alto: bordes de sombra más finos y reflejos más nítidos (Ultra pide una tarjeta gráfica potente)."; break;
+                case mRt: r = choice(L"Ray tracing: oclusión", s.rt <= 0 ? L"No" : s.rt == 1 ? L"Sí" : L"Alta");
+                    hp = L"Sombras de contacto calculadas con ray tracing: bajo los coches, en esquinas, arcos y entre objetos. Solo Vulkan con tarjeta RTX y DLSS activado. Alta: más rayos, menos ruido."; break;
+                case mGrade: r = choice(L"Realce de color", s.grade <= 0 ? L"No" : s.grade == 1 ? L"Suave" : L"Intenso");
+                    hp = L"Aspecto más actual para la escena 3D: contraste de cine, colores más vivos, sol más cálido y un ligero resplandor en las zonas brillantes. No cambia el HUD ni los menús. Solo Vulkan con DLSS activado."; break;
+                case mRtRefl: r = choice(L"Ray tracing: reflejos", s.rtRefl <= 0 ? L"No" : s.rtRefl == 1 ? L"Sí" : L"Intensos");
+                    hp = L"Reflejos reales con ray tracing en la pintura y los cristales de los coches y en las fachadas: el asfalto, los otros coches y los edificios. Solo Vulkan con tarjeta RTX y DLSS activado."; break;
+                case mDlss: {
+                    static const wchar_t* const dm[] = {L"No", L"DLAA", L"Calidad", L"Equilibrado", L"Rendimiento", L"Ultra rendimiento"};
+                    r = choice(L"NVIDIA DLSS", dm[std::clamp(s.dlss, 0, 5)]);
+                    hp = L"Solo Vulkan y tarjetas NVIDIA RTX. DLAA: la mejor calidad de imagen a la resolución interna. Calidad a Ultra rendimiento: dibuja la escena a menos resolución y DLSS la reconstruye (más fps). El HUD no se ve afectado."; break;
+                }
                 case mFsr: r = toggle(L"Reescalado AMD FSR 1", s.fsr);
                     hp = L"Cuando la ventana es más grande que la resolución interna, amplía la imagen con AMD FSR 1 en lugar del filtro normal: más nítida, sin dientes. Ideal para equipos que juegan a resolución x1."; break;
                 case mSharpen: r = choice(L"Nitidez", sh[std::clamp(s.sharpen, 0, 3)]);
@@ -989,6 +1006,10 @@ static void menu_overlay(int ww, int wh, Overlay& o) {
                     hp = L"La cámara que el juego usa como EyeToy, para la foto del piloto."; break;
                 case mStream: r = toggle(L"Modo directo (OBS / Twitch)", s.streaming);
                     hp = L"Para grabar o emitir: el juego va a 60 imágenes por segundo y el monitor a 120 Hz, sea cual sea la opción de imágenes por segundo."; break;
+                case mTexHd: r = toggle(L"Texturas HD (carpeta texturas)", s.texHd);
+                    hp = L"Usa los paquetes de texturas en alta resolución que pongas en la carpeta texturas, junto al juego. Si no tienes ninguno, no cambia nada."; break;
+                case mTexDump: r = toggle(L"Volcar texturas (crear paquetes)", s.texDump);
+                    hp = L"Guarda cada textura que usa el juego como PNG en la carpeta texturas_volcadas. Edítalas o amplíalas, mantén el nombre del fichero y ponlas en texturas."; break;
                 case mFps: r = toggle(L"Contador de FPS en el título", s.showFps);
                     hp = L"Muestra las imágenes por segundo en el título de la ventana."; break;
                 case mOnline: r = toggle(L"Juego online", s.online, true, s.online != b0.online);

@@ -14,13 +14,19 @@ struct Settings {
     int fxaa = 1;         // antialiasing of the final image: 0 off, 1 FXAA, 2 SMAA
     int detail = 2;       // shadow map and reflection resolution: 1 original, 2 x2, 3 x4
     int fsr = 1;          // upscaling to the window: 0 bilinear, 1 AMD FSR 1 (EASU) when the window is larger
+    int dlss = 0;
+    int grade = 0;        // colour enhancement of the 3D scene (Vulkan with DLSS): 0 off, 1 soft, 2 strong
+    int rtRefl = 0;       // ray traced reflections on the surfaces the game gives an environment map (paint, glass): 0 off, 1 on
+    int rt = 0;           // ray traced ambient occlusion (Vulkan, needs DLSS): 0 off, 1 on (2 rays), 2 high (4 rays)         // NVIDIA DLSS (Vulkan, RTX): 0 off, 1 DLAA, 2 quality, 3 balanced, 4 performance, 5 ultra performance
     int sharpen = 1;      // contrast-adaptive sharpening of the final image: 0 off, 1 low, 2 medium, 3 high
     int camera = 1;       // the EyeToy / PlayStation Eye: 0 none, k = the k-th camera of the host
     int sound = 1;        // sound effects (the game's MultiStream mixer runs on a host thread)
     int showFps = 1;      // frame rate in the window title
     int buttons = 0;      // button icons in the menus: 0 the controller connected, 1 PlayStation, 2 Xbox, 3 Nintendo
     int renderer = 2;     // graphics API (default Vulkan: least CPU, falls back to OpenGL): 0 OpenGL, 1 Direct3D 11, 2 Vulkan (read at start; RENDERER=gl|d3d11|vulkan overrides)
-    int online = 1;       // online play (direct connection, src/recomp/netplay.cpp); NETPLAY=0|1 overrides
+    int texHd = 1;        // replacement textures from the texturas\ folder next to the executable (src/recomp/texpack.cpp)
+    int texDump = 0;      // write every texture the game uses to texturas_volcadas\ as PNG (to make texture packs)
+    int online = 1;      // online play (direct connection, src/recomp/netplay.cpp); NETPLAY=0|1 overrides
     char onlineName[20] = "";   // player name online (empty: the Windows user name)
     char onlineIp[64] = "";     // address of the friend who hosts (empty: only the local network)
 };

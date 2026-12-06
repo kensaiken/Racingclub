@@ -9,6 +9,7 @@
 #include "post_src.inc"
 #include "recomp/rsx_core.h"
 #include "recomp/settings.h"
+#include "recomp/texpack.h"
 
 #ifdef _WIN32
 #include <algorithm>
@@ -459,9 +460,9 @@ D3D11_TEXTURE_ADDRESS_MODE wrap_of(uint32_t w) {
                  case 6: case 8: return D3D11_TEXTURE_ADDRESS_MIRROR_ONCE; default: return D3D11_TEXTURE_ADDRESS_CLAMP; }
 }
 // sampler for unit registers (plain textures) or a surface (render target: mag filter and wrap only)
-ID3D11SamplerState* sampler_for(uint32_t base, uint32_t mips, bool surface) {
+ID3D11SamplerState* sampler_for(uint32_t base, uint32_t mips, bool surface, int hdShift = 0) {
     const uint32_t addr = R[(base + 8) >> 2], ctl0 = R[(base + 0xc) >> 2], filt = R[(base + 0x14) >> 2], border = R[(base + 0x1c) >> 2];
-    const uint32_t k[7] = {addr, surface ? 0u : ctl0, filt, border, surface ? 1u : mips, uint32_t(settings().aniso), surface};
+    const uint32_t k[8] = {addr, surface ? 0u : ctl0, filt, border, surface ? 1u : mips, uint32_t(settings().aniso), surface, uint32_t(hdShift)};
     const uint64_t h = fnv(k, sizeof k);
     ID3D11SamplerState*& s = samplers[h];
     if (s) return s;
@@ -472,9 +473,11 @@ ID3D11SamplerState* sampler_for(uint32_t base, uint32_t mips, bool surface) {
     if (surface) minLin = magLin;
     else if (mips > 1) { const uint32_t m = minF & 7; minLin = m == 2 || m == 4 || m == 6 || m == 7; mipLin = m == 5 || m == 6; }
     else minLin = !(minF == 1 || minF == 3 || minF == 5);
+    const bool hdBaseOnly = !surface && hdShift > 0 && (mips == 1 || (minF & 7) == 1 || (minF & 7) == 2);
+    if (hdBaseOnly && minLin) mipLin = true;   // texture pack image: minified through its own smaller levels
     d.Filter = D3D11_FILTER((minLin ? 0x10 : 0) | (magLin ? 0x4 : 0) | (mipLin ? 0x1 : 0));
     const uint32_t gameAniso = std::min<uint32_t>(4, (ctl0 >> 4) & 7);
-    const uint32_t an = !surface && mips > 1 ? std::max<uint32_t>(gameAniso, uint32_t(std::clamp(settings().aniso, 0, 4))) : 0;
+    const uint32_t an = !surface && (mips > 1 || hdShift > 0) ? std::max<uint32_t>(gameAniso, uint32_t(std::clamp(settings().aniso, 0, 4))) : 0;
     if (an > 0 && minLin) { d.Filter = D3D11_FILTER_ANISOTROPIC; d.MaxAnisotropy = 1u << an; }
     d.AddressU = wrap_of(addr & 0xf); d.AddressV = wrap_of((addr >> 8) & 0xf); d.AddressW = wrap_of((addr >> 16) & 0xf);
     d.BorderColor[0] = ((border >> 16) & 0xff) / 255.f; d.BorderColor[1] = ((border >> 8) & 0xff) / 255.f; d.BorderColor[2] = (border & 0xff) / 255.f; d.BorderColor[3] = (border >> 24) / 255.f;
@@ -482,6 +485,8 @@ ID3D11SamplerState* sampler_for(uint32_t base, uint32_t mips, bool surface) {
     if (surface) { d.MinLOD = 0; d.MaxLOD = 0; }
     else { d.MinLOD = ((ctl0 >> 19) & 0xfff) / 256.f; d.MaxLOD = mips > 1 ? ((ctl0 >> 7) & 0xfff) / 256.f : 0.f; if (d.MaxLOD < d.MinLOD) d.MaxLOD = d.MinLOD; }
     if (!surface && mips > 1 && ((minF & 7) == 1 || (minF & 7) == 2)) { d.MinLOD = 0.f; d.MaxLOD = 0.f; }   // no mipmapping: base level only (RSX, GL)
+    if (hdBaseOnly) { d.MinLOD = 0.f; d.MaxLOD = float(hdShift); }
+    else if (!surface && hdShift > 0) d.MaxLOD += float(hdShift);
     dev->CreateSamplerState(&d, &s);
     return s;
 }
@@ -712,7 +717,7 @@ ID3D11Buffer* cached_stream(int a, uint32_t need, size_t& offset) {
 }
 
 // ------------------------------------------------------------------ textures
-struct Tex { ID3D11Resource* res = nullptr; ID3D11ShaderResourceView* srv = nullptr; uint64_t sig = 0, regSig = 0, checked = ~0ull; bool cube = false; uint32_t mips = 1, chans = 4; };
+struct Tex { ID3D11Resource* res = nullptr; ID3D11ShaderResourceView* srv = nullptr; uint64_t sig = 0, regSig = 0, checked = ~0ull; bool cube = false; uint32_t mips = 1, chans = 4; int hdShift = 0; };
 std::unordered_map<uint64_t, Tex> texCache;
 struct TexFmt { DXGI_FORMAT f; uint32_t bpp; bool dxt; uint32_t blockBytes; int swap; uint32_t chans; };
 bool tex_format(uint32_t f, TexFmt& o) {
@@ -846,9 +851,26 @@ void bind_texture(int i, UnitBind& u) {
     }
     if (!tx.srv || tx.sig != sig) {
         release(tx.srv); release(tx.res);
-        tx.sig = sig; tx.cube = cube; tx.mips = mips; tx.chans = tf.chans;
+        tx.sig = sig; tx.cube = cube; tx.mips = mips; tx.chans = tf.chans; tx.hdShift = 0;
         ++g_texUploads; g_texUploadBytes += total;
         TickScope texTime(g_texTicks);
+        int shift = 0;
+        if (const texpack::Image* hd = !cube && !un && texpack::enabled() ? texpack::lookup(baseFmt, w, h, ln, pitch, C.mem + ea, shift) : nullptr) {
+            // texture pack: the replacement and its own smaller levels, RGBA8
+            const uint32_t n = uint32_t(hd->levels.size());
+            std::vector<D3D11_SUBRESOURCE_DATA> init(n);
+            for (uint32_t l = 0, lw = hd->w; l < n; ++l, lw = std::max(1u, lw / 2)) { init[l].pSysMem = hd->levels[l].data(); init[l].SysMemPitch = lw * 4; }
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width = hd->w; d.Height = hd->h; d.MipLevels = n; d.ArraySize = 1; d.Format = DXGI_FORMAT_R8G8B8A8_UNORM; d.SampleDesc.Count = 1;
+            d.Usage = D3D11_USAGE_IMMUTABLE; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            ID3D11Texture2D* t2 = nullptr;
+            if (SUCCEEDED(dev->CreateTexture2D(&d, init.data(), &t2))) {
+                tx.res = t2;
+                dev->CreateShaderResourceView(t2, nullptr, &tx.srv);
+                tx.chans = 4; tx.hdShift = shift;
+                goto bound;
+            }
+        }
         if (tf.dxt && ((w & 3) || (h & 3))) { static int warned = 0; if (warned++ < 5) RLOG("[d3d] compressed texture %ux%u not a multiple of 4: skipped\n", w, h); return; }
         std::vector<D3D11_SUBRESOURCE_DATA> init(size_t(faces) * mips);
         std::vector<std::vector<uint8_t>> bufs(size_t(faces) * mips);
@@ -889,8 +911,9 @@ void bind_texture(int i, UnitBind& u) {
         tx.res = t2;
         dev->CreateShaderResourceView(t2, nullptr, &tx.srv);
     }
+bound:
     u.srv = tx.srv;
-    u.smp = sampler_for(base, mips, false);
+    u.smp = sampler_for(base, mips, false, tx.hdShift);
     remap_matrix(remap, tx.chans, u.m, u.o);
 }
 

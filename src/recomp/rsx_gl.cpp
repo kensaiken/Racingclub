@@ -4,6 +4,7 @@
 #include "post_src.inc"
 #include "recomp/rsx_core.h"
 #include "recomp/settings.h"
+#include "recomp/texpack.h"
 #include "recomp/lv2.h"
 
 #include <algorithm>
@@ -425,7 +426,7 @@ static void clear_surface(uint32_t mask) {
 }
 
 // ------------------------------------------------------------------ textures
-struct Tex { GLuint id = 0; uint64_t sig = 0; uint64_t lastUse = 0; GLenum target = GL_TEXTURE_2D; uint64_t regSig = 0, checked = ~0ull, sampler = ~0ull; };
+struct Tex { GLuint id = 0; uint64_t sig = 0; uint64_t lastUse = 0; GLenum target = GL_TEXTURE_2D; uint64_t regSig = 0, checked = ~0ull, sampler = ~0ull; int hdShift = 0; };
 static std::unordered_map<uint64_t, Tex> texCache;
 
 
@@ -643,6 +644,17 @@ static void bind_texture_impl(int i, float* tsc) {
         glBindTexture(target, tx.id);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        tx.hdShift = 0;
+        int shift = 0;
+        if (const texpack::Image* hd = !cube && !un && texpack::enabled() ? texpack::lookup(baseFmt, w, h, ln, pitch, C.mem + ea, shift) : nullptr) {
+            // texture pack: the replacement and its own smaller levels, RGBA8
+            const uint32_t n = uint32_t(hd->levels.size());
+            for (uint32_t l = 0, lw = hd->w, lh = hd->h; l < n; ++l, lw = std::max(1u, lw / 2), lh = std::max(1u, lh / 2))
+                glTexImage2D(GL_TEXTURE_2D, GLint(l), GL_RGBA8, GLsizei(lw), GLsizei(lh), 0, GL_RGBA, GL_UNSIGNED_BYTE, hd->levels[l].data());
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, GLint(n - 1));
+            tx.hdShift = shift;
+            goto bound;
+        }
         std::vector<uint8_t> buf;
         for (uint32_t face = 0; face < faces; ++face) {
             uint32_t p = ea + face * faceStride;
@@ -691,10 +703,11 @@ static void bind_texture_impl(int i, float* tsc) {
         }
         glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, mips - 1);
     } else glBindTexture(target, tx.id);
+bound:
     tx.lastUse = frameNo;
     g_lastId = tx.id; g_lastTarget = target;
     {   // the sampler state lives in the GL texture object: set it only when the registers changed
-        const uint32_t sreg[7] = {addr, ctl0, filt, remap, R[(base + 0x1c) >> 2], mips, uint32_t(settings().aniso)};
+        const uint32_t sreg[8] = {addr, ctl0, filt, remap, R[(base + 0x1c) >> 2], mips, uint32_t(settings().aniso), uint32_t(tx.hdShift)};
         const uint64_t sk = fnv(sreg, sizeof sreg);
         if (tx.sampler == sk) return;
         tx.sampler = sk;
@@ -725,10 +738,19 @@ static void bind_texture_impl(int i, float* tsc) {
     apply_border_color(target, base);
     glTexParameterf(target, GL_TEXTURE_MIN_LOD, ((ctl0 >> 19) & 0xfff) / 256.f);
     glTexParameterf(target, GL_TEXTURE_MAX_LOD, ((ctl0 >> 7) & 0xfff) / 256.f);
+    if (tx.hdShift > 0) {   // texture pack image hdShift levels larger: minified like the original through its own levels
+        const bool baseOnly = mips == 1 || (minF & 7) == 1 || (minF & 7) == 2;
+        if (baseOnly) {
+            const bool lin = mips > 1 ? (minF & 7) == 2 : !(minF == 1 || minF == 3 || minF == 5);
+            glTexParameteri(target, GL_TEXTURE_MIN_FILTER, lin ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST);
+            glTexParameterf(target, GL_TEXTURE_MIN_LOD, 0.f);
+            glTexParameterf(target, GL_TEXTURE_MAX_LOD, float(tx.hdShift));
+        } else glTexParameterf(target, GL_TEXTURE_MAX_LOD, ((ctl0 >> 7) & 0xfff) / 256.f + float(tx.hdShift));
+    }
     // the game's own anisotropy, raised to the option's (mipmapped textures only: the road and walls seen at a
     // grazing angle stay sharp in the distance instead of blurring)
     const uint32_t gameAniso = std::min<uint32_t>(4, (ctl0 >> 4) & 7);
-    const uint32_t an = mips > 1 ? std::max<uint32_t>(gameAniso, uint32_t(std::clamp(settings().aniso, 0, 4))) : gameAniso;
+    const uint32_t an = mips > 1 || tx.hdShift > 0 ? std::max<uint32_t>(gameAniso, uint32_t(std::clamp(settings().aniso, 0, 4))) : gameAniso;
     glTexParameterf(target, GL_TEXTURE_MAX_ANISOTROPY, float(1u << an));
     if (std::getenv("ANISOLOG")) { static int n = 0; if (n++ < 12) RLOG("[aniso] texture %ux%u, %u levels, filter %08x, game %ux -> %ux%c", w, h, mips, filt, 1u << gameAniso, 1u << an, 10); }
 }
