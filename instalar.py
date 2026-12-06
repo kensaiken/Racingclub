@@ -93,6 +93,17 @@ def find_toolchain(a):
     return tc
 
 
+def copy_extras(build, out):
+    """Files the game needs next to its executable besides itself: NVIDIA DLSS (when the installer brings it) and the
+    texture pack folder with its instructions."""
+    for dll in ('dlss_shim.dll', 'nvngx_dlss.dll'):
+        if os.path.isfile(os.path.join(build, dll)):
+            try: shutil.copyfile(os.path.join(build, dll), os.path.join(out, dll))
+            except PermissionError: print('  aviso: no se pudo copiar %s (cierra el juego)' % dll)
+    os.makedirs(os.path.join(out, 'texturas'), exist_ok=True)   # texture packs (src/recomp/texpack.cpp)
+    shutil.copyfile(os.path.join(ROOT, 'tools', 'data', 'texturas_LEEME.txt'), os.path.join(out, 'texturas', 'LEEME.txt'))
+
+
 def clean_intermediate():
     # the decrypted executable and the translated code stay out of the installer's folder, so it can be shared;
     # never in a development checkout (.git), where re/ also holds analysis files that cannot be regenerated
@@ -125,6 +136,7 @@ def update(a, t0):
         except PermissionError:
             if k == 29: fail('no se puede cambiar %s: cierra el juego y vuelve a intentarlo' % exe)
             time.sleep(1)
+    copy_extras(build, out)
     if not a.keep: clean_intermediate()
     print('\nActualizado en %d min. Para jugar: "%s"' % ((time.time() - t0) / 60, exe))
 
@@ -219,8 +231,7 @@ def main():
         shutil.copytree(usrdir, os.path.join(out, 'juego', 'USRDIR'), dirs_exist_ok=True, ignore=shutil.ignore_patterns('EBOOT.BIN'))
         if os.path.isdir(os.path.join(game, 'TROPDIR')):   # the trophy list (names, descriptions, icons)
             shutil.copytree(os.path.join(game, 'TROPDIR'), os.path.join(out, 'juego', 'TROPDIR'), dirs_exist_ok=True)
-    os.makedirs(os.path.join(out, 'texturas'), exist_ok=True)   # texture packs (src/recomp/texpack.cpp)
-    shutil.copyfile(os.path.join(ROOT, 'tools', 'data', 'texturas_LEEME.txt'), os.path.join(out, 'texturas', 'LEEME.txt'))
+    copy_extras(build, out)
     if not a.keep: clean_intermediate()
     if a.idioma:   # the game's language, in the settings file the game reads next to its executable
         ini = os.path.join(out, 'gtiport.ini')
